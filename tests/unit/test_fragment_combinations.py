@@ -2,6 +2,7 @@
 
 import pytest
 from src.core.chemistry.fragment_combinations import (
+    explain_group_misfit,
     filter_fragments,
     find_fragment_combinations,
     assemble_molecule_from_combination,
@@ -114,11 +115,11 @@ class TestFindFragmentCombinations:
         )
         assert len(combos) <= 1
 
-    def test_functional_groups_exhaust_target_falls_back(self):
-        """COOH requests more atoms than the target has → fallback to no COOH."""
+    def test_impossible_groups_are_not_replaced_silently(self):
+        """Две COOH при одном атоме C: пустой список, а не структура без групп."""
         combos = find_fragment_combinations({"C": 1}, 0, num_cooh=2, num_oh=0)
-        # Should fall back to no functional groups
-        assert len(combos) >= 0
+        assert combos == []
+        assert explain_group_misfit({"C": 1}, 0, num_cooh=2, num_oh=0)
 
 
 # ===================================================================

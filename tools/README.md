@@ -11,6 +11,8 @@
 | `build_exe.py` | Сценарий сборки `NOM_HRMS_FGA.exe`: установка зависимостей, PyInstaller, smoke-тест |
 | `launcher.py` | Crash-safe точка входа для `.exe`: перехват ошибок, диалог диагностики |
 | `NOM_HRMS_FGA.spec` | Конфигурация PyInstaller: onefile, windowed, collect_all для rdkit/matplotlib/scipy |
+| `calibrate_instrument.py` | Профиль прибора (ошибка массы, лестница H/D, разрешение) для `--series-engine ilp` |
+| `research/validate_series_ilp.py` | Проверка ILP: реальные триплеты, полусинтетика, априорный блок |
 
 ## Использование
 

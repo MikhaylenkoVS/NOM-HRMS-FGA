@@ -148,6 +148,62 @@ def _theor_ion_mass_cached(brutto_str: str, ion_mode: str) -> float:
     return _neutral_to_ion_mass(exact_mass_from_counts(counts), ion_mode)
 
 
+def _apply_hard_snr_filter(
+    result: pd.DataFrame,
+    snr_min: float,
+    confirmation_mode: str = "overlap_only",
+) -> pd.DataFrame:
+    """Жёстко обрезать серию перед первым шагом с S/N < ``snr_min``.
+
+    Критерий применяется только к шагам, для которых RAW-профиль дал
+    конечное значение ``snr``. Шаг с низким S/N считается отсутствующим:
+    серия обрывается перед ним (для ``max_gaps=0`` это эквивалентно
+    удалению пика и разрыву цепочки).
+    """
+    if snr_min <= 0 or result.empty:
+        return result
+    keep_rows = []
+    for _, row in result.iterrows():
+        details = list(row["step_details"])
+        low_n = None
+        for detail in details:
+            value = detail.get("snr_local")
+            if value is None:
+                value = detail.get("snr")
+            if value is None:
+                continue
+            value = float(value)
+            if np.isfinite(value) and value < float(snr_min):
+                low_n = int(detail["n"])
+                break
+        if low_n is None:
+            keep_rows.append(row)
+            continue
+        if low_n <= 1:
+            continue
+        kept = [d for d in details if int(d.get("n", 0)) < low_n]
+        if not any(d.get("status") != "gap" for d in kept):
+            continue
+        row = row.copy()
+        row["step_details"] = kept
+        row["steps_found"] = [int(d["n"]) for d in kept if d.get("status") != "gap"]
+        row["missing"] = [int(d["n"]) for d in kept if d.get("status") == "gap"]
+        row["series_mz"] = [
+            None if d.get("status") == "gap" else d.get("mz") for d in kept
+        ]
+        row["n_groups"] = int(kept[-1]["n"]) if kept else 0
+        policy = _finalize_policy(kept, confirmation_mode=confirmation_mode)
+        row["confirmed_length"] = int(policy["confirmed_length"])
+        row["ambiguous_length"] = int(policy["ambiguous_length"])
+        row["confidence"] = float(policy["confidence"])
+        row["display_length"] = policy["display_length"]
+        row["ambiguous"] = bool(policy["ambiguous_length"] > policy["confirmed_length"])
+        keep_rows.append(row)
+    if not keep_rows:
+        return result.iloc[0:0].copy()
+    return pd.DataFrame(keep_rows, columns=result.columns).reset_index(drop=True)
+
+
 def find_series(
     src,
     deriv,
@@ -234,6 +290,10 @@ def find_series(
         steps.  Avoids wasteful loops for molecules with few functional
         groups.  Must be >= 1.  Default 3.  При ``max_gaps <= 2`` бюджет
         пропусков срабатывает раньше.
+    noise_source : {"mad", "instrument"}, optional
+        Источник шума для порога ``snr_min``. ``"mad"`` — разброс
+        интенсивностей соседних пиков (прежнее поведение). ``"instrument"`` —
+        колонка ``noise`` из RAW; где её нет, используется ``"mad"``.
     ion_mode : str or None, optional
         Ionization mode used to convert the assigned neutral mass to the
         theoretical m/z of the source peak.  ``None`` falls back to

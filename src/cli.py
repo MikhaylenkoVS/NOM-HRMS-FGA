@@ -453,6 +453,21 @@ def main(argv=None) -> int:
             print(f"Ошибка: неверный --element-ranges: {e}", file=sys.stderr)
             return 1
 
+    if args.segment_width is not None:
+        single = (
+            "series_engine",
+            "noise_source",
+            "instrument_profile",
+            "calibrate_masses",
+        )
+        if any(key in kwargs for key in single):
+            print(
+                "Ошибка: --series-engine, --noise-source, --instrument-profile и "
+                "--calibrate-masses не поддерживаются вместе с --segment-width",
+                file=sys.stderr,
+            )
+            return 1
+
     # ── 2. Запуск пайплайна (прогресс → stderr) ────────────────────────────────
     try:
         with redirect_stdout(sys.stderr):
