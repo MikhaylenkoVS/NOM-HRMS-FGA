@@ -605,10 +605,7 @@ def run_pipeline(
         67,
         messages,
         progress_callback,
-        raw_path=None if calibrate_masses else (raw_dmet_path or dmet_path),
-        confirmation_mode=confirmation_mode,
-        snr_min=snr_min,
-        noise_source=noise_source,
+        raw_path=dmet_path,
     )
 
     # -----------------------------------------------------------------------
@@ -645,10 +642,7 @@ def run_pipeline(
         82,
         messages,
         progress_callback,
-        raw_path=None if calibrate_masses else (raw_dacet_path or dacet_path),
-        confirmation_mode=confirmation_mode,
-        snr_min=snr_min,
-        noise_source=noise_source,
+        raw_path=dacet_path,
     )
 
     # -----------------------------------------------------------------------
