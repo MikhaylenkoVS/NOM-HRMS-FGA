@@ -232,6 +232,32 @@ def _build_parser() -> argparse.ArgumentParser:
         "(по умолчанию 0 — без пропусков)",
     )
     p.add_argument(
+        "--series-engine",
+        choices=["greedy", "ilp"],
+        default=None,
+        help="ilp — добавить колонки ILP_* с границами и вероятностями длин "
+        "(по умолчанию greedy)",
+    )
+    p.add_argument(
+        "--instrument-profile",
+        default=None,
+        help="JSON-профиль прибора для --series-engine ilp "
+        "(создаёт tools/calibrate_instrument.py)",
+    )
+    p.add_argument(
+        "--calibrate-masses",
+        action="store_true",
+        default=None,
+        help="исправить массы трёх спектров по формулам CHO до назначения формул "
+        "(нужна колонка noise из RAW)",
+    )
+    p.add_argument(
+        "--noise-source",
+        choices=["mad", "instrument"],
+        default=None,
+        help="шум для порога S/N: mad — по соседним пикам, instrument — из RAW",
+    )
+    p.add_argument(
         "--allow-gaps",
         action="store_true",
         default=None,
@@ -410,6 +436,14 @@ def main(argv=None) -> int:
         kwargs["sep"] = args.sep
     if args.max_gaps is not None:
         kwargs["max_gaps"] = args.max_gaps
+    for key in (
+        "series_engine",
+        "instrument_profile",
+        "noise_source",
+        "calibrate_masses",
+    ):
+        if getattr(args, key) is not None:
+            kwargs[key] = getattr(args, key)
     if args.require_first_step is not None:
         kwargs["require_first_step"] = args.require_first_step
     if args.significance_level is not None:
@@ -451,6 +485,21 @@ def main(argv=None) -> int:
             kwargs["brutto_dict"] = _parse_element_ranges(args.element_ranges)
         except ValueError as e:
             print(f"Ошибка: неверный --element-ranges: {e}", file=sys.stderr)
+            return 1
+
+    if args.segment_width is not None:
+        single = (
+            "series_engine",
+            "noise_source",
+            "instrument_profile",
+            "calibrate_masses",
+        )
+        if any(key in kwargs for key in single):
+            print(
+                "Ошибка: --series-engine, --noise-source, --instrument-profile и "
+                "--calibrate-masses не поддерживаются вместе с --segment-width",
+                file=sys.stderr,
+            )
             return 1
 
     # ── 2. Запуск пайплайна (прогресс → stderr) ────────────────────────────────

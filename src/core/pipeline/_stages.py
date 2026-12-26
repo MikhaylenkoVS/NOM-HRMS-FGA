@@ -229,6 +229,7 @@ def _find_series_stage(
     raw_path: str | None = None,
     confirmation_mode: str = "overlap_only",
     snr_min: float = 3.0,
+    noise_source: str = "mad",
 ):
     """Run ``find_series`` for one derivatization and update ``series_stats``."""
     df = pd.DataFrame()
@@ -253,6 +254,7 @@ def _find_series_stage(
             raw_path=raw_path,
             confirmation_mode=confirmation_mode,
             snr_min=snr_min,
+            noise_source=noise_source,
             progress_callback=cb,
         )
         series_stats.rows = len(df)

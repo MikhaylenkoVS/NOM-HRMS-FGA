@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Optional
 from src.configs import PIPELINE
 from ._cache import _result_cache
+from ._calibration import calibrate_triple, offset_warning
 from ._helpers import _debug, _ion_mode_from_sign, _make_sub_progress
 from ._stats import PipelineStats, PipelineRunResult
 from ._test import _run_test_mode
@@ -103,6 +104,16 @@ def run_pipeline(
         "confirmation_mode", "overlap_only"
     ),
     snr_min: float = PIPELINE.run_pipeline_defaults.get("snr_min", 3.0),
+    # Шум для порога S/N: "mad" (по соседним пикам) или "instrument" (из RAW)
+    noise_source: str = PIPELINE.run_pipeline_defaults.get("noise_source", "mad"),
+    # "greedy" — только find_series; "ilp" — дополнительно колонки ILP_*
+    series_engine: str = PIPELINE.run_pipeline_defaults.get("series_engine", "greedy"),
+    # JSON из tools/calibrate_instrument.py; None — профиль Orbitrap Elite
+    instrument_profile: str | None = None,
+    # Внутренняя калибровка масс трёх спектров до назначения формул
+    calibrate_masses: bool = PIPELINE.run_pipeline_defaults.get(
+        "calibrate_masses", False
+    ),
     # Устаревший синоним: allow_gaps=False эквивалентно max_gaps=0
     allow_gaps: bool | None = None,
     # Визуализация
@@ -201,6 +212,17 @@ def run_pipeline(
     max_gaps : int, keyword-only, optional
         Максимальное число пропущенных ступеней внутри серии. По умолчанию
         **1** (правило проекта); ``0`` — без пропусков. Default 1.
+    noise_source : {"mad", "instrument"}, keyword-only, optional
+        Источник шума для порога ``snr_min``. Default ``"mad"``.
+    series_engine : {"greedy", "ilp"}, keyword-only, optional
+        ``"ilp"`` добавляет колонки ``ILP_*`` с длинами, границами и
+        вероятностями; прежние колонки не меняются. Default ``"greedy"``.
+    instrument_profile : str or None, keyword-only, optional
+        Путь к JSON-профилю прибора для ``series_engine="ilp"``.
+    calibrate_masses : bool, keyword-only, optional
+        Исправить массы трёх спектров по формулам CHO до шумоподавления и
+        назначения формул; нужна колонка ``noise``. Проверка перекрытий по
+        RAW тогда не выполняется: там массы исходные. Default ``False``.
     allow_gaps : bool or None, keyword-only, optional
         Устаревший синоним: ``False`` эквивалентно ``max_gaps=0``. Default ``None``.
     visualize : bool, keyword-only, optional
@@ -237,6 +259,10 @@ def run_pipeline(
         max_gaps = 0
     if max_gaps < 0:
         raise ValueError(f"max_gaps должно быть >= 0, получено {max_gaps}")
+    if series_engine not in ("greedy", "ilp"):
+        raise ValueError(
+            f"series_engine: ожидается 'greedy' или 'ilp', получено {series_engine!r}"
+        )
 
     # -----------------------------------------------------------------------
     # Проверка импорта
@@ -369,6 +395,15 @@ def run_pipeline(
             halogen_max_atoms,
             halogen_exhaustive,
             halogen_max_combinations,
+            snr_min,
+            confirmation_mode,
+            raw_dmet_path,
+            raw_dacet_path,
+            noise_source,
+            series_engine,
+            instrument_profile,
+            bool(calibrate_masses),
+            _file_signature(instrument_profile) if instrument_profile else None,
         )
     )
     if use_cache and _cache_key in _result_cache:
@@ -405,6 +440,16 @@ def run_pipeline(
             errors=[_load_err],
         )
 
+    ion_mode = _ion_mode_from_sign(sign)
+    if calibrate_masses:
+        src, dmet, dacet, notes = calibrate_triple(src, dmet, dacet, ion_mode)
+    else:
+        warning = offset_warning(src, ion_mode, rel_error)
+        notes = [warning] if warning else []
+    for note in notes:
+        print(f"  {note}")
+    messages.extend(notes)
+
     # -----------------------------------------------------------------------
     # ШАГ 2a: Шумоподавление
     # -----------------------------------------------------------------------
@@ -415,6 +460,11 @@ def run_pipeline(
     _debug(
         f"noise_force={noise_force}, noise_intensity={noise_intensity}, noise_quantile={noise_quantile}"
     )
+
+    # Модель серий работает со всеми пиками и сама оценивает слабые.
+    dmet_original, dacet_original = dmet, dacet
+    if series_engine == "ilp":
+        dmet_original, dacet_original = dmet.copy(), dacet.copy()
 
     src, dmet, dacet, src_original = _denoise_triple(
         src,
@@ -441,7 +491,6 @@ def run_pipeline(
     print("=" * 60)
     print("ШАГ 2b: Назначение брутто-формул исходному спектру")
     print("=" * 60)
-    ion_mode = _ion_mode_from_sign(sign)
     search_config = _search_config_from_brutto(brutto_dict)
     if search_config is not None:
         # X/C — пользовательская настройка (None = выключен)
@@ -556,9 +605,10 @@ def run_pipeline(
         67,
         messages,
         progress_callback,
-        raw_path=raw_dmet_path or dmet_path,
+        raw_path=None if calibrate_masses else (raw_dmet_path or dmet_path),
         confirmation_mode=confirmation_mode,
         snr_min=snr_min,
+        noise_source=noise_source,
     )
 
     # -----------------------------------------------------------------------
@@ -595,9 +645,10 @@ def run_pipeline(
         82,
         messages,
         progress_callback,
-        raw_path=raw_dacet_path or dacet_path,
+        raw_path=None if calibrate_masses else (raw_dacet_path or dacet_path),
         confirmation_mode=confirmation_mode,
         snr_min=snr_min,
+        noise_source=noise_source,
     )
 
     # -----------------------------------------------------------------------
@@ -624,6 +675,21 @@ def run_pipeline(
         msg = f"[PIPELINE] ОШИБКА build_result_table: {e}\n{traceback.format_exc()}"
         logger.error(msg)
         _fail(msg)
+
+    if series_engine == "ilp" and not result.empty:
+        try:
+            from ._series_ilp import add_series_ilp
+
+            result, notes = add_series_ilp(
+                result, dmet_original, dacet_original, ion_mode, instrument_profile
+            )
+            for note in notes:
+                print(f"  {note}")
+            messages.extend(notes)
+        except Exception as e:
+            msg = f"[PIPELINE] ОШИБКА series_ilp: {e}\n{traceback.format_exc()}"
+            logger.error(msg)
+            _fail(msg)
 
     print(f"  Строк в таблице: {stats.result_rows}")
     if not result.empty:
@@ -693,6 +759,9 @@ def run_pipeline(
                         "ppm_tol": ppm_tol,
                         "max_groups": max_groups,
                         "max_gaps": max_gaps,
+                        "noise_source": noise_source,
+                        "series_engine": series_engine,
+                        "calibrate_masses": calibrate_masses,
                         "isotope_filter": isotope_filter,
                         "isotope_variants": isotope_variants,
                         "assign_mass_min": assign_mass_min,

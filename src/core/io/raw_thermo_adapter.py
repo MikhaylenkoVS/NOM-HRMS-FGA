@@ -92,6 +92,70 @@ def availability_error() -> str | None:
     return _RAW_ERROR
 
 
+# ── Peak table ───────────────────────────────────────────────────────────────
+
+#: Метаданные центроида Thermo: имя колонки → имя массива в ``CentroidScan``.
+_CENTROID_FIELDS = {
+    "resolution": "Resolutions",
+    "noise": "Noises",
+    "baseline": "Baselines",
+    "charge": "Charges",
+}
+
+#: Полный набор колонок усреднённого спектра. ``fwhm`` = mass / resolution (Да);
+#: ``snr`` = intensity / noise.
+PEAK_COLUMNS = ("mass", "intensity", *_CENTROID_FIELDS, "fwhm", "snr")
+
+
+def _to_array(values) -> np.ndarray:
+    """.NET-массив (или ``None``) → ``ndarray`` of float."""
+    return np.array([] if values is None else list(values), dtype=float)
+
+
+def empty_peak_table() -> pd.DataFrame:
+    """Пустая таблица с тем же набором колонок, что и у непустого спектра."""
+    return pd.DataFrame({c: pd.Series(dtype=float) for c in PEAK_COLUMNS})
+
+
+def averaged_scan_to_df(avg_scan) -> pd.DataFrame:
+    """Перевести усреднённый скан Thermo в таблицу :data:`PEAK_COLUMNS`.
+
+    Неположительные ``resolution`` и ``noise`` означают «нет данных» и
+    заменяются на ``NaN``. Отсутствующий необязательный массив даёт колонку
+    ``NaN``; массив другой длины — ошибка, потому что тогда нельзя доказать,
+    какому пику принадлежит значение.
+    """
+    if avg_scan.HasCentroidStream:
+        stream = avg_scan.CentroidScan
+        mass = _to_array(stream.Masses)
+        data = {"mass": mass, "intensity": _to_array(stream.Intensities)}
+        for column, field in _CENTROID_FIELDS.items():
+            values = _to_array(getattr(stream, field, None))
+            data[column] = values if values.size else np.full(mass.size, np.nan)
+    else:
+        mass = _to_array(avg_scan.SegmentedScan.Positions)
+        data = {
+            "mass": mass,
+            "intensity": _to_array(avg_scan.SegmentedScan.Intensities),
+        }
+        for column in _CENTROID_FIELDS:
+            data[column] = np.full(mass.size, np.nan)
+
+    for column, values in data.items():
+        if values.size != mass.size:
+            raise ValueError(
+                f"Thermo: длина массива '{column}' ({values.size}) не равна "
+                f"числу пиков ({mass.size})"
+            )
+
+    table = pd.DataFrame(data)
+    for column in ("resolution", "noise"):
+        table[column] = table[column].where(table[column] > 0)
+    table["fwhm"] = table["mass"] / table["resolution"]
+    table["snr"] = table["intensity"] / table["noise"]
+    return table[list(PEAK_COLUMNS)]
+
+
 # ── Core: average RAW → CSV ───────────────────────────────────────────────────
 
 
@@ -151,7 +215,8 @@ def average_raw_to_df(
 ) -> pd.DataFrame:
     """Average a ThermoRAW file over [rt_min, rt_max] → DataFrame.
 
-    Columns: ``mass``, ``intensity``.
+    Columns: :data:`PEAK_COLUMNS`. For profile-only data the instrument
+    columns are ``NaN`` (Thermo stores them only in the centroid stream).
     """
     if not is_available():
         raise RuntimeError(f"RawFileReader not available: {_RAW_ERROR}")
@@ -211,20 +276,13 @@ def average_raw_to_df(
             raw_file, start_scan, end_scan, scan_filter, options
         )
 
-        if avg_scan.HasCentroidStream:
-            masses = np.array(list(avg_scan.CentroidScan.Masses), dtype=float)
-            intensities = np.array(list(avg_scan.CentroidScan.Intensities), dtype=float)
-            _log(progress_callback, f"Averaged centroid spectrum: {len(masses)} peaks")
-        else:
-            masses = np.array(list(avg_scan.SegmentedScan.Positions), dtype=float)
-            intensities = np.array(
-                list(avg_scan.SegmentedScan.Intensities), dtype=float
-            )
-            _log(progress_callback, f"Averaged segmented spectrum: {len(masses)} peaks")
+        table = averaged_scan_to_df(avg_scan)
+        kind = "centroid" if avg_scan.HasCentroidStream else "segmented"
+        _log(progress_callback, f"Averaged {kind} spectrum: {len(table)} peaks")
     finally:
         raw_file.Dispose()
 
-    return pd.DataFrame({"mass": masses, "intensity": intensities})
+    return table
 
 
 def average_raw_segments(
@@ -237,7 +295,7 @@ def average_raw_segments(
     Opens the file once, then averages every ``(start, end)`` segment with
     the same method as :func:`average_raw_to_df`.
 
-    Returns one DataFrame (columns ``mass``, ``intensity``) per segment;
+    Returns one DataFrame (columns :data:`PEAK_COLUMNS`) per segment;
     segments without scans produce an empty DataFrame.
     """
     if not is_available():
@@ -277,7 +335,7 @@ def average_raw_segments(
             start_scan = _scan_at_rt(raw_file, rt0, first_scan, last_scan, "first")
             end_scan = _scan_at_rt(raw_file, rt1, first_scan, last_scan, "last")
             if start_scan > end_scan:
-                results.append(pd.DataFrame({"mass": [], "intensity": []}))
+                results.append(empty_peak_table())
                 continue
             results.append(_average_scan_range(raw_file, start_scan, end_scan))
         return results
@@ -299,13 +357,7 @@ def _average_scan_range(raw_file, start_scan: int, end_scan: int) -> pd.DataFram
         raw_file, start_scan, end_scan, scan_filter, options
     )
 
-    if avg_scan.HasCentroidStream:
-        masses = np.array(list(avg_scan.CentroidScan.Masses), dtype=float)
-        intensities = np.array(list(avg_scan.CentroidScan.Intensities), dtype=float)
-    else:
-        masses = np.array(list(avg_scan.SegmentedScan.Positions), dtype=float)
-        intensities = np.array(list(avg_scan.SegmentedScan.Intensities), dtype=float)
-    return pd.DataFrame({"mass": masses, "intensity": intensities})
+    return averaged_scan_to_df(avg_scan)
 
 
 # ── Helpers ────────────────────────────────────────────────────────────────────

@@ -2,7 +2,7 @@
 
 import logging
 import pandas as pd
-from src.core.domain.spectrum import Spectrum
+from src.core.domain.spectrum import Spectrum, peak_columns
 from src.configs import PIPELINE, SPECTRUM_LOAD_CFG
 
 logger = logging.getLogger(__name__)
@@ -125,7 +125,7 @@ def load_spectrum(
             f"Доступные: {df.columns.tolist()}"
         )
 
-    df = df[["mass", "intensity"]].copy()
+    df = df[peak_columns(df)].copy()
 
     df = df[(df["mass"] >= mass_min) & (df["mass"] <= mass_max)].reset_index(drop=True)
 
