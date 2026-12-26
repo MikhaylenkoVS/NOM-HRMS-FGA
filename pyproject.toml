@@ -86,6 +86,7 @@ src = [
     "configs/*.json",
     "configs/constants/*.json",
     "configs/presets/*.json",
+    "core/series_ilp/*.json",
 ]
 
 [tool.black]

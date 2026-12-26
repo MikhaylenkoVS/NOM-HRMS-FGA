@@ -13,6 +13,7 @@ from . import ilp
 from .model import SeriesParams, build_problems
 from .peaks import HD_SHIFT, SHIFT, PeakList, calibrate
 from .posterior import StateLimit, exact_optimum, exact_posterior, loopy_bp
+from .support import certified, step_features, step_support
 
 logger = logging.getLogger(__name__)
 
@@ -37,6 +38,20 @@ def lower_bound(prob, level: float = P_ACCEPT) -> int:
     tail = np.cumsum(np.asarray(prob)[::-1])[::-1]
     tail[0] = 1.0
     return int(np.flatnonzero(tail >= level).max())
+
+
+def _within_oxygen(sure, features, support, oxygen) -> dict:
+    """Снять наименее доказанные ступени, если ``2 * N_A + N_B`` больше числа O."""
+    q_of = dict(zip(zip(features.root_id, features.exp, features.k), support))
+    sure = dict(sure)
+    for root in {r for r, _ in sure}:
+        while True:
+            a, b = sure.get((root, "A"), 0), sure.get((root, "B"), 0)
+            if 2 * a + b <= oxygen[root]:
+                break
+            q = {e: q_of[(root, e, n)] for e, n in (("A", a), ("B", b)) if n}
+            sure[(root, min(q, key=q.get))] -= 1
+    return sure
 
 
 def _solve_map(problems, stats, time_limit):
@@ -124,9 +139,11 @@ def decode_series(
         ``Lmin_e``/``Lmax_e`` — границы по двум моделям (с обменом и без),
         ``P_e`` — вероятность ``L_e``, ``P1_e`` — вероятность хотя бы одной
         группы, ``E_e`` — средняя длина, ``M_e``/``PM_e`` — самая вероятная
-        длина и её вероятность. ``N95_e`` — наибольшее ``k``, для
-        которого ``P(N >= k)`` не ниже :data:`P_ACCEPT`: только это число
-        считается установленным. ``P_e`` и ``PM_e`` для точной длины завышены
+        длина и её вероятность. ``N95_e`` — наибольшая ступень, доказанная
+        собственным сигналом (:mod:`~src.core.series_ilp.support`): только
+        «групп не меньше ``N95_e``» считается установленным. ``Q_e`` —
+        доказанность этой ступени. ``Nmodel_e`` — наибольшее ``k`` с
+        ``P(N >= k)`` не ниже :data:`P_ACCEPT` без перекалибровки. ``P_e`` и ``PM_e`` для точной длины завышены
         (последняя ступень часто ниже шума) и служат для сравнения вариантов.
     """
     params = params or SeriesParams()
@@ -155,6 +172,10 @@ def decode_series(
             "целочисленный оптимум не вычислен"
         )
         lengths = {key: int(np.argmax(p)) for key, p in post.items()}
+    features = step_features(peaks, mz, post, params)
+    support = step_support(features)
+    sure = _within_oxygen(certified(features, support), features, support, oxygen)
+    q_of = dict(zip(zip(features.root_id, features.exp, features.k), support))
     stats["solver"] = "highs" if solved else "marginal"
     if params.use_hd:
         other_stats = dict(stats)
@@ -180,6 +201,7 @@ def decode_series(
         p_best, p_any, mean = np.ones(n), np.zeros(n), np.zeros(n)
         likely, p_likely = np.zeros(n, int), np.ones(n)
         proven = np.zeros(n, int)
+        model_bound, q_best = np.zeros(n, int), np.ones(n)
         for r in range(n):
             key = (r, e)
             best[r], alt[r] = lengths.get(key, 0), other.get(key, 0)
@@ -188,7 +210,10 @@ def decode_series(
                 p_best[r], p_any[r] = p[best[r]], 1 - p[0]
                 mean[r] = float(p @ np.arange(len(p)))
                 likely[r], p_likely[r] = int(np.argmax(p)), float(p.max())
-                proven[r] = lower_bound(p)
+                model_bound[r] = lower_bound(p)
+            proven[r] = sure.get(key, 0)
+            if proven[r]:
+                q_best[r] = q_of[(r, e, proven[r])]
         table[f"L_{e}"] = best
         table[f"Lmin_{e}"] = np.minimum(best, alt)
         table[f"Lmax_{e}"] = np.maximum(best, alt)
@@ -197,7 +222,8 @@ def decode_series(
         # Для «нет кандидатов» вероятность 1 относится к модели наблюдаемых
         # пиков, а не к отсутствию групп в веществе.
         table[f"evidence_{e}"] = [(r, e) in post for r in range(n)]
-        table[f"N95_{e}"] = proven
+        table[f"N95_{e}"], table[f"Q_{e}"] = proven, q_best
+        table[f"Nmodel_{e}"] = model_bound
 
     rows = []
     for r, e, k, p in links:

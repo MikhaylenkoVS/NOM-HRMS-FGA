@@ -31,6 +31,7 @@
       "tools/",
       "tests/unit/",
       "pyproject.toml",
+      "MANIFEST.in",
       "README.md",
       ".ai/decisions/",
       ".ai/tasks/active/series-ilp-05/"
@@ -88,7 +89,8 @@
     "issue": null,
     "pull_request": null,
     "adr": [
-      "0010-series-ilp-posterior.md"
+      "0010-series-ilp-posterior.md",
+      "0011-series-lower-bound.md"
     ]
   }
 }

@@ -26,11 +26,15 @@ class SeriesParams:
     max_steps: dict = field(default_factory=lambda: {"A": 10, "B": 12})
     use_hd: bool = True
     use_oxygen: bool = True
+    use_sum: bool = True
     ln_step: float = -1.0
     ln_hd: float = -1.0
     ln_c13: float = -0.3
     ln_root: float = -1.5
     s_c13: float = 0.35
+    local_rho: float = 0.5
+    ln_own: float = 0.5
+    s_own: float = 1.3
     gap_cost: float = -4.0
     virtual_cost: float = -6.0
 
@@ -91,6 +95,49 @@ def _density(peaks: PeakList, x):
     return np.maximum(n, 1) / (6 * 0.12 / x * 1e6)
 
 
+def satellite_sum(peaks: PeakList, exp, params: SeriesParams):
+    """Ожидаемая интенсивность пика без ступени и разброс её логарифма.
+
+    Складываются вклады H/D (``rho * I(-1.00628)``) и 13C
+    (``0.0108 * n_C * I(-1.00335)``). Для ``rho`` общая по спектру величина
+    смешивается с отношением двух предыдущих членов той же лестницы.
+    """
+    profile = params.profile
+    limit = 3 * max(profile.sigma_ppm[exp], 0.2)
+
+    def source(shift):
+        j, dev = peaks.nearest(peaks.mz - shift)
+        return np.where(np.abs(dev) <= limit, peaks.intensity[j], 0.0)
+
+    carbon = 0.0108 * 0.045 * peaks.mz * source(C13_SHIFT)
+    exchange = np.zeros(len(peaks))
+    if params.use_hd:
+        one, two = source(HD_SHIFT), source(2 * HD_SHIFT)
+        log_rho = np.full(len(peaks), np.log(profile.rho_hd[exp]))
+        both = (one > 0) & (two > 0)
+        local = np.clip(np.log(one[both] / two[both]), -2.0, 0.7)
+        log_rho[both] += params.local_rho * (local - log_rho[both])
+        exchange = np.exp(log_rho) * one
+    total = carbon + exchange
+    share = np.divide(exchange, total, out=np.zeros(len(peaks)), where=total > 0)
+    spread = np.hypot(share * profile.s_hd[exp], (1 - share) * params.s_c13)
+    return total, spread
+
+
+def _excess_ratio(u, spread, params: SeriesParams):
+    """ln отношения «только сателлиты» к «сателлиты и собственный ион».
+
+    ``u = ln(I / E)``. Без своего иона ``u`` распределён около нуля; с ним
+    ``I = E * (1 + v)``, где ``ln v`` нормально и широко. Интеграл по ``v``
+    берётся квадратурой.
+    """
+    node, weight = np.polynomial.hermite_e.hermegauss(24)
+    weight = weight / weight.sum()
+    center = np.log1p(np.exp(params.ln_own + params.s_own * node))
+    own = -0.5 * ((u[:, None] - center) / spread[:, None]) ** 2 + np.log(weight)
+    return -0.5 * (u / spread) ** 2 - np.logaddexp.reduce(own, axis=1)
+
+
 def _alternatives(peaks, exp, roots_mz, density, params: SeriesParams):
     """Веса альтернатив каждого пика: столбцы H/D, 13C, непрореагировавший корень."""
     profile = params.profile
@@ -114,6 +161,22 @@ def _alternatives(peaks, exp, roots_mz, density, params: SeriesParams):
     out[:, 1] = satellite(
         C13_SHIFT, 0.0108 * 0.045 * peaks.mz, params.s_c13, params.ln_c13
     )
+    if params.use_sum:
+        expected, spread = satellite_sum(peaks, exp, params)
+        known_source = expected > 0
+        ratio = np.zeros(len(peaks))
+        ratio[known_source] = _excess_ratio(
+            np.log(peaks.intensity[known_source] / expected[known_source]),
+            spread[known_source],
+            params,
+        )
+        for column, shift, prior in (
+            (0, HD_SHIFT, params.ln_hd),
+            (1, C13_SHIFT, params.ln_c13),
+        ):
+            _, dev = peaks.nearest(peaks.mz - shift)
+            value = _log_mass(dev, sigma, density) + prior + ratio
+            out[:, column] = np.where(out[:, column] > NEVER, value, NEVER)
     if len(roots_mz):
         known = np.sort(roots_mz)
         j = np.clip(np.searchsorted(known, peaks.mz), 0, len(known) - 1)

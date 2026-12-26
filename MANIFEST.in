@@ -15,6 +15,7 @@ include requirements.txt
 
 # Научные константы, параметры конвейера и пресеты
 recursive-include src/configs *.json
+include src/core/series_ilp/*.json
 
 # Проприетарные бинарники Thermo RawFileReader в дистрибутив НЕ попадают
 # (см. THIRD_PARTY_NOTICES.md): распространять их запрещено.
