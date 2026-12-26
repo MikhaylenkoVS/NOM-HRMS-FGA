@@ -1,5 +1,7 @@
 """Fragment combination search and molecule assembly."""
 
+import logging
+
 from .fragments import (
     MoleculeFragment,
     FRAGMENT_LIBRARY,
@@ -9,6 +11,54 @@ from .fragments import (
     create_oh,
 )
 from ..domain.molecule import add_formula
+
+logger = logging.getLogger(__name__)
+
+#: Предел числа узлов перебора в режиме превью (``first_only``).
+PREVIEW_MAX_NODES = 300_000
+
+
+def explain_group_misfit(target_heavy_formula, target_ihd, num_cooh=0, num_oh=0):
+    """Почему заданные -COOH и -OH не помещаются в формулу; ``None``, если помещаются."""
+    need = {}
+    add_formula(need, FUNCTIONAL_GROUPS["cooh"]["heavy_formula"], num_cooh)
+    add_formula(need, FUNCTIONAL_GROUPS["oh"]["heavy_formula"], num_oh)
+    for element, count in need.items():
+        have = target_heavy_formula.get(element, 0)
+        if count > have:
+            return (
+                f"{num_cooh} COOH и {num_oh} OH требуют {element}{count}, "
+                f"в формуле {element}{have}"
+            )
+    ihd = FUNCTIONAL_GROUPS["cooh"]["ihd"] * num_cooh
+    if ihd > target_ihd:
+        return f"{num_cooh} COOH требуют ненасыщенность {ihd}, в формуле {target_ihd:g}"
+    return None
+
+
+def _free_points_after_linking(bases):
+    """Свободные точки после соединения фрагментов в одно дерево (``None`` — нельзя)."""
+    points = []
+    for name, count in bases.items():
+        size = len(ALL_FRAGMENTS[name]().get_free_attachment_points())
+        points += [size] * count
+    if len(points) > 1 and min(points) < 1:
+        return None
+    left = sum(points) - 2 * (len(points) - 1)
+    return left if left >= 0 else None
+
+
+def can_assemble(combination):
+    """Хватает ли точек присоединения, чтобы связать фрагменты и все группы.
+
+    Дерево из ``b`` фрагментов тратит ``2(b - 1)`` точек, каждая группа — ещё
+    одну. Без базовых фрагментов соединить можно не более двух групп.
+    """
+    groups = combination["cooh"] + combination["oh"]
+    if not combination["bases"]:
+        return 1 <= groups <= 2
+    free = _free_points_after_linking(combination["bases"])
+    return free is not None and free >= groups
 
 
 def filter_fragments(target_heavy, target_ihd, fragment_library):
@@ -75,14 +125,18 @@ def find_fragment_combinations(
         Number of hydroxyl groups to place. Default 0.
     max_bases : int, optional
         Maximum total number of base fragments per combination. Default 10.
+    first_only : bool, optional
+        Остановиться на первой комбинации, которую можно собрать. Перебор
+        ограничен ``PREVIEW_MAX_NODES`` узлами.
 
     Returns
     -------
     list of dict
         One entry per valid combination, each with keys ``bases``
         (fragment-name to count), ``cooh``, ``oh``, ``total_heavy_formula``
-        and ``total_ihd``. Empty if the functional groups already exceed the
-        target.
+        and ``total_ihd``. Комбинации, которым не хватает точек присоединения,
+        не возвращаются. Empty if the functional groups exceed the target
+        (причину даёт :func:`explain_group_misfit`).
     """
     results = []
 
@@ -101,15 +155,14 @@ def find_fragment_combinations(
     for el, n in func_heavy.items():
         base_target[el] = base_target.get(el, 0) - n
         if base_target[el] < 0:
-            # Функциональные группы «перерасходуют» атомы — пробуем без них
-            if num_cooh > 0 or num_oh > 0:
-                return find_fragment_combinations(
-                    target_heavy_formula,
-                    target_ihd,
-                    num_cooh=0,
-                    num_oh=0,
-                    max_bases=max_bases,
-                )
+            # Групп больше, чем допускает формула. Возвращать структуры без
+            # групп нельзя: они противоречат измеренным N_COOH/N_OH.
+            logger.info(
+                "Комбинаций нет: %s",
+                explain_group_misfit(
+                    target_heavy_formula, target_ihd, num_cooh, num_oh
+                ),
+            )
             return []
 
     base_target = {el: n for el, n in base_target.items() if n > 0}
@@ -139,7 +192,13 @@ def find_fragment_combinations(
     else:
         names = sorted(lib.keys())
 
+    nodes = 0
+
     def backtrack(idx, current_counts, current_heavy, current_ihd, used_bases):
+        nonlocal nodes
+        nodes += 1
+        if first_only and nodes > PREVIEW_MAX_NODES:
+            return True
         if used_bases > max_bases:
             return False
         for el, n in current_heavy.items():
@@ -156,15 +215,16 @@ def find_fragment_combinations(
                 bases_dict = {
                     names[i]: c for i, c in enumerate(current_counts) if c > 0
                 }
-                results.append(
-                    {
-                        "bases": bases_dict,
-                        "cooh": num_cooh,
-                        "oh": num_oh,
-                        "total_heavy_formula": target_heavy_formula.copy(),
-                        "total_ihd": target_ihd,
-                    }
-                )
+                combination = {
+                    "bases": bases_dict,
+                    "cooh": num_cooh,
+                    "oh": num_oh,
+                    "total_heavy_formula": target_heavy_formula.copy(),
+                    "total_ihd": target_ihd,
+                }
+                if not can_assemble(combination):
+                    return False
+                results.append(combination)
                 if first_only:
                     return True
             return False
@@ -204,6 +264,8 @@ def find_fragment_combinations(
 
     current_counts = [0] * len(names)
     backtrack(0, current_counts, {}, 0.0, 0)
+    if first_only and not results and nodes > PREVIEW_MAX_NODES:
+        logger.warning("Превью: собираемая комбинация не найдена за %d узлов", nodes)
 
     return results
 
@@ -254,6 +316,10 @@ def assemble_molecule_from_combination(
 
     if not base_fragments and not num_cooh and not num_oh:
         raise ValueError("Комбинация не содержит фрагментов")
+
+    # Фрагменты с большим числом точек идут первыми: одноточечный фрагмент в
+    # начале закрыл бы цепочку раньше времени.
+    base_fragments.sort(key=lambda f: -len(f.get_free_attachment_points()))
 
     # === ШАГ 2: Последовательно соединяем базовые фрагменты ===
     current = []

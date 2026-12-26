@@ -20,6 +20,20 @@ if TYPE_CHECKING:
     from collections.abc import Iterable
 
 
+#: Необязательные колонки, которые сохраняются от чтения файла до поиска серий.
+OPTIONAL_PEAK_COLUMNS = (
+    "resolution",
+    "noise",
+    "baseline",
+    "charge",
+)
+
+
+def peak_columns(df: pd.DataFrame) -> list[str]:
+    """Обязательные колонки пика и те необязательные, что есть в таблице."""
+    return ["mass", "intensity", *(c for c in OPTIONAL_PEAK_COLUMNS if c in df.columns)]
+
+
 # ===========================================================================
 # Peak
 # ===========================================================================
@@ -221,11 +235,17 @@ class Spectrum:
                 "intensity": [p.intensity for p in self._peaks],
             }
         )
-        # Carry over optional columns when ALL peaks have non-None values
+        # Необязательная колонка переносится, если она есть хотя бы у одного
+        # пика; у остальных остаётся NaN. Прежнее правило «у всех» теряло шум
+        # и разрешение всего спектра из-за одного пропуска.
         for attr in ("resolution", "baseline", "noise", "charge", "rt", "scan_number"):
             values = [getattr(p, attr) for p in self._peaks]
-            if all(v is not None for v in values):
+            if values and all(v is not None for v in values):
                 df[attr] = values
+            elif any(v is not None for v in values):
+                df[attr] = pd.array(values, dtype="Float64").to_numpy(
+                    dtype=float, na_value=np.nan
+                )
         self._table_cache = df
         return df
 

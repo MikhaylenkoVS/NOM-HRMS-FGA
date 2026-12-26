@@ -198,6 +198,28 @@ python -m src.cli --input original.csv --dmet dmet.csv --dacet dacet.csv \
 set_01 занимает ~11 с. `--isotope-variants` включает поиск изотопных вариантов
 (колонка `iso_variants`); изотопный фильтр включён по умолчанию.
 
+#### Совместный разбор серий (экспериментально)
+
+```bash
+pip install -e ".[ilp]"
+python tools/calibrate_instrument.py --name my-orbitrap \
+  --set S1 original.json dmet.json dacet.json --out my-orbitrap.json
+python -m src.cli --input original.json --dmet dmet.json --dacet dacet.json \
+  --calibrate-masses --series-engine ilp \
+  --instrument-profile my-orbitrap.json -o result.xlsx
+```
+
+`--calibrate-masses` исправляет систематическую ошибку масс до назначения
+формул. Без неё при смещении больше окна назначения (±1 ppm) формулы неверны;
+о смещении от 0.5 ppm программа предупреждает.
+
+К таблице добавляются колонки `ILP_N_COOH*` и `ILP_N_OH*`; прежние `N_COOH` и
+`N_OH` не меняются. `_at_least` — групп не меньше k при вероятности модели
+≥ 0.95, `_min`/`_max` — границы длины, `_likely` и `_P` — самая вероятная длина
+и её вероятность. Модель предполагает обмен H/D в производных. Нужна колонка
+`noise`, поэтому берите JSON, полученный из RAW. Основание и проверка —
+[ADR-0010](.ai/decisions/0010-series-ilp-posterior.md).
+
 Набор элементов и их диапазоны живут в
 [`src/configs/constants/formula_search.json`](src/configs/constants/formula_search.json),
 изотопные данные — в

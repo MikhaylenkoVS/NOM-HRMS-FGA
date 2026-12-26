@@ -7,10 +7,11 @@ derivatized retention time is not kept or matched).
 
 from __future__ import annotations
 
+import numpy as np
 import pandas as pd
 
 from src.configs import CHEM, PIPELINE
-from src.core.domain.spectrum import Spectrum
+from src.core.domain.spectrum import Spectrum, peak_columns
 from src.core.spectrum import (
     DELTA_CD3,
     DELTA_CD3CO,
@@ -56,7 +57,7 @@ def _spectrum_from_df(
     name: str,
 ) -> Spectrum:
     """Filter a segment table to the m/z window and wrap it in a Spectrum."""
-    table = df[["mass", "intensity"]].copy()
+    table = df[peak_columns(df)].copy()
     table = table[
         (table["mass"] >= mass_min) & (table["mass"] <= mass_max)
     ].reset_index(drop=True)
@@ -73,12 +74,19 @@ def _merge_spectra(specs: list[Spectrum]) -> Spectrum:
         )
     full = pd.concat(frames, ignore_index=True)
     full["_mz"] = full["mass"].round(5)
-    agg = (
-        full.groupby("_mz", as_index=False)["intensity"]
-        .sum()
-        .rename(columns={"_mz": "mass"})
-    )
-    return Spectrum(table=agg[["mass", "intensity"]], metadata={"name": "deriv_all"})
+    groups = full.groupby("_mz", sort=True)
+    agg = groups["intensity"].sum().rename_axis("mass").reset_index()
+    # Интенсивности отрезков складываются, независимый шум — квадратично;
+    # разрешение берётся от самого сильного из слитых пиков.
+    if "noise" in full.columns:
+        noise = groups["noise"].agg(
+            lambda v: float(np.sqrt((v**2).sum())) if v.notna().all() else np.nan
+        )
+        agg["noise"] = noise.to_numpy(dtype=float)
+    if "resolution" in full.columns:
+        strongest = full.loc[groups["intensity"].idxmax()]
+        agg["resolution"] = strongest["resolution"].to_numpy(dtype=float)
+    return Spectrum(table=agg, metadata={"name": "deriv_all"})
 
 
 def run_pipeline_segmented(

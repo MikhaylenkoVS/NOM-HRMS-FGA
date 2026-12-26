@@ -10,6 +10,7 @@ from __future__ import annotations
 import pandas as pd
 
 from ._rt_aggregate import aggregate_scans, build_rt_segments  # noqa: F401
+from src.core.domain.spectrum import peak_columns
 from src.core.spectrum import CSV_COLUMN_MAPPER
 
 
@@ -86,4 +87,4 @@ def _read_table_without_rt(path: str, sep: str) -> pd.DataFrame:
             f"Колонки {missing} не найдены после переименования. "
             f"Доступны: {list(df.columns)}"
         )
-    return df[["mass", "intensity"]].copy()
+    return df[peak_columns(df)].copy()

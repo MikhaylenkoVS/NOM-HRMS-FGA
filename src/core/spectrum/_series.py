@@ -241,6 +241,7 @@ def find_series(
     resolution_scans: int | None = None,
     profile_min_persistence: float = 0.8,
     snr_min: float = 3.0,
+    noise_source: str = "mad",
     weights: PenaltyWeights | None = None,
     allow_gaps: bool | None = None,
     max_consecutive_misses=3,
@@ -309,6 +310,10 @@ def find_series(
         steps.  Avoids wasteful loops for molecules with few functional
         groups.  Must be >= 1.  Default 3.  При ``max_gaps <= 2`` бюджет
         пропусков срабатывает раньше.
+    noise_source : {"mad", "instrument"}, optional
+        Источник шума для порога ``snr_min``. ``"mad"`` — разброс
+        интенсивностей соседних пиков (прежнее поведение). ``"instrument"`` —
+        колонка ``noise`` из RAW; где её нет, используется ``"mad"``.
     ion_mode : str or None, optional
         Ionization mode used to convert the assigned neutral mass to the
         theoretical m/z of the source peak.  ``None`` falls back to
@@ -337,6 +342,10 @@ def find_series(
     """
 
     weights = weights or PenaltyWeights()
+    if noise_source not in ("mad", "instrument"):
+        raise ValueError(
+            f"noise_source: ожидается 'mad' или 'instrument', получено {noise_source!r}"
+        )
     if ppm_tol <= 0:
         raise ValueError(f"ppm_tol должно быть > 0, получено {ppm_tol}")
     if max_groups < 1 or max_consecutive_misses < 1:
@@ -768,6 +777,9 @@ def find_series(
             di = np.asarray(dtab["intensity"], dtype=float)
             order = np.argsort(dm)
             dm, di = dm[order], di[order]
+            instrument = None
+            if noise_source == "instrument" and "noise" in dtab.columns:
+                instrument = np.asarray(dtab["noise"], dtype=float)[order]
             local_cache: dict[float, float] = {}
             for details in result["step_details"]:
                 for detail in details:
@@ -776,16 +788,18 @@ def find_series(
                         continue
                     mz = float(mz)
                     if mz not in local_cache:
-                        noise = local_noise_mad_sorted(dm, di, mz)
+                        pos = int(np.searchsorted(dm, mz))
+                        left = max(0, pos - 1)
+                        right = min(len(dm) - 1, pos)
+                        closer_left = abs(dm[left] - mz) <= abs(dm[right] - mz)
+                        peak = left if closer_left else right
+                        noise = 0.0
+                        if instrument is not None and instrument[peak] > 0:
+                            noise = float(instrument[peak])
+                        if not noise > 0:
+                            noise = local_noise_mad_sorted(dm, di, mz)
                         if noise > 0:
-                            pos = int(np.searchsorted(dm, mz))
-                            left = max(0, pos - 1)
-                            right = min(len(dm) - 1, pos)
-                            if abs(dm[left] - mz) <= abs(dm[right] - mz):
-                                peak_int = float(di[left])
-                            else:
-                                peak_int = float(di[right])
-                            local_cache[mz] = peak_int / noise
+                            local_cache[mz] = float(di[peak]) / noise
                         else:
                             local_cache[mz] = float("nan")
                     value = local_cache[mz]

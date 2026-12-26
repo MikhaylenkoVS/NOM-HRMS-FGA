@@ -5,7 +5,11 @@ import logging
 from rdkit import Chem
 from rdkit.Chem import Draw, AllChem
 from ..domain.molecule import parse_formula
-from .fragment_combinations import find_fragment_combinations, assemble_all_combinations
+from .fragment_combinations import (
+    assemble_all_combinations,
+    explain_group_misfit,
+    find_fragment_combinations,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -99,6 +103,8 @@ def find_and_visualize_molecules(
             "heavy_formula": heavy_formula,
             "ihd": ihd,
             "combinations": [],
+            "reason": explain_group_misfit(heavy_formula, ihd, num_cooh, num_oh)
+            or "фрагменты библиотеки не дают такую формулу",
             "molecules": [],
             "images": [],
         }

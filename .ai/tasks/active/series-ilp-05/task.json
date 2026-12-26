@@ -1,0 +1,94 @@
+{
+  "schema_version": 1,
+  "id": "series-ilp-05",
+  "title": "Совместный разбор серий: ILP, точные вероятности длин, перебор изомеров и кинетика",
+  "status": "validation",
+  "type": "scientific",
+  "risk_level": "medium",
+  "created_at": "2026-12-26T08:00:00Z",
+  "updated_at": "2026-12-26T18:30:00Z",
+  "owners": {
+    "planner": "perplexity",
+    "implementer": "perplexity",
+    "approver": "human"
+  },
+  "git": {
+    "base_branch": "feat/series-precision-and-derivative-subtraction",
+    "working_branch": "feat/series-ilp-posterior",
+    "pull_request": null
+  },
+  "scope": {
+    "allowed_paths": [
+      "src/cli.py",
+      "src/configs/pipeline.json",
+      "src/core/series_ilp/",
+      "src/core/kinetics/",
+      "src/core/chemistry/",
+      "src/core/pipeline/",
+      "src/core/io/",
+      "src/core/domain/spectrum.py",
+      "src/core/spectrum/",
+      "tools/",
+      "tests/unit/",
+      "pyproject.toml",
+      "README.md",
+      ".ai/decisions/",
+      ".ai/tasks/active/series-ilp-05/"
+    ],
+    "forbidden_paths": [
+      "data/",
+      "src/ui/",
+      "dist/",
+      "build/"
+    ],
+    "max_changed_files": 60
+  },
+  "requirements": {
+    "must_have": [
+      "Оптимум ILP с зазором 0 по каждой компоненте",
+      "2*N_COOH + N_OH <= n_O(M0)",
+      "Точные вероятности длин, независимая сверка с ILP",
+      "Нижняя граница N>=k при вероятности не ниже 0.95",
+      "Калибровка прибора отдельной утилитой",
+      "Калибровка масс до назначения формул",
+      "Перебор позиционных изомеров с проверкой по SMARTS",
+      "Дифференцируемая огибающая с проверкой градиентов"
+    ],
+    "must_not": [
+      "Менять результат по умолчанию",
+      "Выдавать вероятность точной длины за доказанную",
+      "Включать в расчёт нейросетевые веса",
+      "Добавлять спектры в репозиторий",
+      "Выполнять push/PR"
+    ]
+  },
+  "validation": {
+    "required_checks": [
+      "pytest по новым тестам",
+      "validate_series_ilp.py real / synth / prior",
+      "black --check и flake8 по изменённым файлам"
+    ],
+    "required_test_commands": [
+      "pytest tests/unit/test_series_ilp.py tests/unit/test_series_ilp_stage.py tests/unit/test_kinetics.py tests/unit/test_isomers.py tests/unit/test_raw_noise_columns.py -q"
+    ],
+    "requires_benchmark": true,
+    "requires_reference_equivalence": true,
+    "requires_adr": true,
+    "requires_human_approval": true
+  },
+  "artifacts": {
+    "design": "design.md",
+    "acceptance": "acceptance.md",
+    "implementation_report": "implementation_report.md",
+    "benchmark_report": "benchmark_report.md",
+    "rollback_plan": "rollback_plan.md",
+    "reference_validation": "reference_validation.md"
+  },
+  "links": {
+    "issue": null,
+    "pull_request": null,
+    "adr": [
+      "0010-series-ilp-posterior.md"
+    ]
+  }
+}
