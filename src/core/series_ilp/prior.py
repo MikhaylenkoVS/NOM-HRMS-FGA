@@ -15,7 +15,6 @@ from dataclasses import dataclass, field, replace
 
 import numpy as np
 import pandas as pd
-from scipy.optimize import minimize
 
 from .model import SeriesParams, build_problems
 from .posterior import StateLimit, exact_posterior, loopy_bp
@@ -88,6 +87,9 @@ def evidence(peaks, roots, params, prior) -> tuple[float, dict, bool]:
 
 
 def _fit_softmax(x, target, penalty):
+    # Нужен только обучению блока; в зависимости приложения scipy не входит.
+    from scipy.optimize import minimize
+
     width = target.shape[1]
 
     def loss(flat):

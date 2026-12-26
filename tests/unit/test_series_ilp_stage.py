@@ -67,6 +67,7 @@ def test_calibration_tool_writes_a_loadable_profile(tmp_path):
 
 def test_prior_learns_composition_dependence():
     """Длина 2 у лёгких, 0 у тяжёлых: признаки состава повышают evidence."""
+    pytest.importorskip("scipy")
     roots, spectra = sample()
     heavy = roots.mz > roots.mz.median()
     a = spectra["A"]

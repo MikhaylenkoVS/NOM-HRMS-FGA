@@ -43,7 +43,7 @@ def test_bad_smiles_is_an_error():
 
 def test_envelope_matches_cube_of_states():
     """Свёртка совпадает с интегрированием кинетики на кубе 2^N."""
-    from scipy.linalg import expm
+    expm = pytest.importorskip("scipy.linalg").expm
 
     counts = [1, 2, 1, 0, 1, 1, 0, 0]
     rng = np.random.default_rng(0)
