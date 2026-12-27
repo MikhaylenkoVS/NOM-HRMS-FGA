@@ -112,12 +112,29 @@ def _add_penalty(detail: dict, key: str, value: float, reason: str) -> None:
         reasons.append(reason)
 
 
-def _finalize_policy(details: list[dict]) -> dict:
-    """Пересчитать confidence/confirmed/ambiguous по текущим штрафам."""
+def _finalize_policy(
+    details: list[dict], *, confirmation_mode: str = "overlap_only"
+) -> dict:
+    """Пересчитать confidence/confirmed/ambiguous.
+
+    По умолчанию (``overlap_only``) ступень считается reliable, если у неё
+    нет только двух блокирующих штрафов — ``source_overlap`` и
+    ``conflict_overlap``. Остальные штрафы (изотоп, O-лимит, профиль и т.п.)
+    сохраняются в confidence/reasons, но не отсекают ступень: их шкала ещё
+    не валидирована. Режим ``all_penalties`` оставлен для экспериментов.
+    """
+    if confirmation_mode not in ("overlap_only", "all_penalties"):
+        raise ValueError(f"неизвестный confirmation_mode: {confirmation_mode}")
     for d in details:
-        total = min(100.0, float(sum(d.get("penalties", {}).values())))
+        penalties = d.get("penalties", {})
+        total = min(100.0, float(sum(penalties.values())))
         d["confidence"] = round(100.0 - total, 1)
-        if d.get("status") != "gap":
+        if d.get("status") == "gap":
+            continue
+        if confirmation_mode == "overlap_only":
+            blocked = "source_overlap" in penalties or "conflict_overlap" in penalties
+            d["status"] = "ambiguous" if blocked else "reliable"
+        else:
             d["status"] = "reliable" if total == 0.0 else "ambiguous"
 
     reliable_ns = [d["n"] for d in details if d.get("status") == "reliable"]
@@ -211,6 +228,7 @@ def find_series(
     ppm_tol=5.0,
     max_groups=20,
     max_gaps=0,
+    confirmation_mode: str = "overlap_only",
     require_first_step: bool = False,
     significance_level: float = 0.95,
     anchor_column: str | None = None,
@@ -222,6 +240,8 @@ def find_series(
     profile_scans: int = 16,
     resolution_scans: int | None = None,
     profile_min_persistence: float = 0.8,
+    snr_min: float = 3.0,
+    noise_source: str = "mad",
     weights: PenaltyWeights | None = None,
     allow_gaps: bool | None = None,
     max_consecutive_misses=3,
@@ -322,6 +342,10 @@ def find_series(
     """
 
     weights = weights or PenaltyWeights()
+    if noise_source not in ("mad", "instrument"):
+        raise ValueError(
+            f"noise_source: ожидается 'mad' или 'instrument', получено {noise_source!r}"
+        )
     if ppm_tol <= 0:
         raise ValueError(f"ppm_tol должно быть > 0, получено {ppm_tol}")
     if max_groups < 1 or max_consecutive_misses < 1:
@@ -583,7 +607,7 @@ def find_series(
                             "несогласованный профиль интенсивностей",
                         )
 
-            policy = _finalize_policy(details)
+            policy = _finalize_policy(details, confirmation_mode=confirmation_mode)
             confirmed_length = policy["confirmed_length"]
             ambiguous_length = policy["ambiguous_length"]
             series_confidence = policy["confidence"]
@@ -700,11 +724,10 @@ def find_series(
                     unique_masses,
                     ppm=ppm_tol,
                     max_scans=profile_scans,
+                    min_snr=snr_min,
                 ).set_index("mass")
                 for idx in range(len(result)):
                     for detail in result.at[idx, "step_details"]:
-                        if detail.get("status") == "reliable":
-                            continue
                         mz = detail.get("mz")
                         if mz is None or float(mz) not in metrics.index:
                             continue
@@ -713,6 +736,9 @@ def find_series(
                         detail["persistence"] = persistence
                         detail["shape_ok"] = bool(met["shape_ok"])
                         detail["multi"] = bool(met.get("multi", False))
+                        detail["snr"] = float(met["snr"])
+                        if detail.get("status") == "reliable":
+                            continue
                         if persistence < profile_min_persistence:
                             _add_penalty(
                                 detail,
@@ -738,6 +764,57 @@ def find_series(
                             )
         except Exception as exc:  # профиль не должен ломать поиск
             logger.debug("profile penalties skipped: %s", exc)
+
+    # Локальный S/N по центроидному спектру дериватизата — та же
+    # величина, что в таблицах I(mu)/локальный шум. Основной критерий;
+    # RAW-профильный S/N остаётся fallback.
+    if not result.empty:
+        try:
+            from src.core.spectrum._local_noise import local_noise_mad_sorted
+
+            dtab = deriv.table
+            dm = np.asarray(dtab["mass"], dtype=float)
+            di = np.asarray(dtab["intensity"], dtype=float)
+            order = np.argsort(dm)
+            dm, di = dm[order], di[order]
+            instrument = None
+            if noise_source == "instrument" and "noise" in dtab.columns:
+                instrument = np.asarray(dtab["noise"], dtype=float)[order]
+            local_cache: dict[float, float] = {}
+            for details in result["step_details"]:
+                for detail in details:
+                    mz = detail.get("mz")
+                    if mz is None:
+                        continue
+                    mz = float(mz)
+                    if mz not in local_cache:
+                        pos = int(np.searchsorted(dm, mz))
+                        left = max(0, pos - 1)
+                        right = min(len(dm) - 1, pos)
+                        closer_left = abs(dm[left] - mz) <= abs(dm[right] - mz)
+                        peak = left if closer_left else right
+                        noise = 0.0
+                        if instrument is not None and instrument[peak] > 0:
+                            noise = float(instrument[peak])
+                        if not noise > 0:
+                            noise = local_noise_mad_sorted(dm, di, mz)
+                        if noise > 0:
+                            local_cache[mz] = float(di[peak]) / noise
+                        else:
+                            local_cache[mz] = float("nan")
+                    value = local_cache[mz]
+                    if np.isfinite(value):
+                        detail["snr_local"] = float(value)
+        except Exception as exc:  # диагностика не должна ломать поиск
+            logger.debug("local SNR skipped: %s", exc)
+
+    # Жёсткий критерий: шаг с S/N < snr_min считается отсутствующим.
+    if not result.empty:
+        result = _apply_hard_snr_filter(
+            result,
+            snr_min=snr_min,
+            confirmation_mode=confirmation_mode,
+        )
 
     # Штрафы за конфликты: наложение пиков разных серий. Дополнительный
     # штраф «без предыдущей ступени» — только когда пропуски разрешены.
@@ -776,7 +853,7 @@ def find_series(
                     )
         for ridx in range(len(result)):
             details = result.at[ridx, "step_details"]
-            policy = _finalize_policy(details)
+            policy = _finalize_policy(details, confirmation_mode=confirmation_mode)
             result.at[ridx, "confirmed_length"] = policy["confirmed_length"]
             result.at[ridx, "ambiguous_length"] = policy["ambiguous_length"]
             result.at[ridx, "confidence"] = policy["confidence"]
