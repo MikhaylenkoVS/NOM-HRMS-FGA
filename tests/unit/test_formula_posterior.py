@@ -21,6 +21,7 @@ from src.core.spectrum._posterior import (
     hidden_dianions,
     is_applicable,
     minor_satellites,
+    weak_offset,
 )
 
 
@@ -192,3 +193,21 @@ def test_half_step_satellite_of_mixed_peak():
     assert hidden_dianions(mz, signal, free, np.array([0])) == {1: 0}
     mz[1] += 2e-3
     assert not hidden_dianions(mz, signal, free, np.array([0]))
+
+
+def test_weak_offset_follows_weak_peaks_only():
+    cfg = FormulaSearchConfig()
+    ranges = tuple((e, *cfg.ranges[e]) for e in "CHONS")
+    lattice = build_lattice(701.0, ranges, cfg.max_hc, cfg.max_oc)
+    c, h, o = np.meshgrid(
+        np.arange(12, 32), np.arange(10, 42, 2), np.arange(5, 16), indexing="ij"
+    )
+    mz = np.sort((c * 12 + h * 1.00782503 + o * 15.99491462 - 1.00727647).ravel())
+    mz = mz[mz < 700]
+    snr = np.where(np.random.default_rng(3).random(len(mz)) < 0.5, 5.0, 200.0)
+    shifted = np.where(snr < 10, mz * (1 - 0.4e-6), mz)
+    got = weak_offset(shifted, snr, lattice)
+    inner = (mz > 350) & (mz < 600)
+    assert np.median(got[inner & (snr < 10)]) == pytest.approx(0.4, abs=0.08)
+    assert abs(np.median(got[inner & (snr > 10)])) < 0.05
+    assert not weak_offset(shifted[:50], snr[:50], lattice).any()

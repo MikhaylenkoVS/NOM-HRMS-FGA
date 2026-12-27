@@ -37,6 +37,9 @@ PROTON = 1.00727646688
 C13_STEP = 1.0033548
 C13_RATIO = 0.0108
 _DEGREE = 3
+# Коды классов [M-H]- CHO, CHON, CHOS и шаги рядов CH2, O, H2, CO2, CO.
+_SERIES_CODES = (100, 110, 101)
+_SERIES_STEPS = (14.01565006, 15.99491462, 2.01565006, 43.98982924, 27.99491462)
 
 
 @dataclass(frozen=True)
@@ -197,6 +200,56 @@ def local_offset(mz, intensity, snr, lattice):
         ]
     )
     return np.interp(mz, x, local)
+
+
+def weak_offset(mz, snr, lattice):
+    """Сдвиг масс (ppm) слабых пиков относительно сильных того же m/z.
+
+    Калибровка держится на сильных пиках, а у слабых центр систематически
+    смещён: на краю диапазона до 0.3-0.5 ppm. Опоры: однозарядные CHO, CHON и
+    CHOS в пределах 1.2 ppm, у которых на местах не меньше шести из десяти
+    соседей по рядам CH2, O, H2, CO2 и CO. Сдвиг сглаживается по m/z и ln(S/N)
+    и стягивается к нулю там, где опор мало.
+    """
+    zero = np.zeros(len(mz))
+    if len(mz) < 100:
+        return zero
+    refs, devs = [], []
+    for code in _SERIES_CODES:
+        grid = lattice.per_class.get(code, np.empty(0))
+        if len(grid) < 2:
+            continue
+        target = grid[_nearest(grid, mz)]
+        dev = (target - mz) / mz * 1e6
+        near = np.flatnonzero(np.abs(dev) < 1.2)
+        count = np.zeros(len(near), dtype=int)
+        for step in _SERIES_STEPS:
+            for sign in (1, -1):
+                q = target[near] + sign * step
+                count += np.abs(mz[_nearest(mz, q)] - q) / q * 1e6 < 1.0
+        refs.append(near[count >= 6])
+        devs.append(dev[near[count >= 6]])
+    if sum(map(len, refs)) < 100:
+        return zero
+    ref, dev = np.concatenate(refs), np.concatenate(devs)
+    level = np.log(np.maximum(snr, 1.0))
+    a, b, value = mz[ref], level[ref], dev
+
+    def smooth(x, y, weight):
+        out = np.empty(len(x))
+        for i in range(0, len(x), 1000):
+            u = (x[i : i + 1000, None] - a) / 40.0
+            v = (y[i : i + 1000, None] - b) / 0.35
+            w = np.exp(-0.5 * (u * u + v * v)) * weight
+            out[i : i + 1000] = (w @ value) / (w.sum(axis=1) + 5.0)
+        return out
+
+    weight = np.ones(len(ref))
+    for _ in range(3):
+        resid = value - smooth(a, b, weight)
+        # Вес Тьюки: чужие ряды далеко от общей линии не учитываются.
+        weight = np.clip(1 - (resid / 0.7) ** 2, 0, None) ** 2
+    return smooth(mz, level, weight)
 
 
 def _crowded(mz, intensity):
@@ -438,6 +491,8 @@ def assign_posterior(src, search_config, mass_min=None, mass_max=None):
     )
     pick = np.flatnonzero(use)
     offset = local_offset(mz, intensity, snr, lattice)
+    if CFG["weak_peak_shift"]:
+        offset = offset + weak_offset(mz * (1 + offset * 1e-6), snr, lattice)
     best = posterior(
         (mz * (1 + offset * 1e-6))[pick],
         snr[pick],

@@ -164,6 +164,7 @@
     "isotope_min_snr": 5.0,
     "isotope_mask_mda": 2.2,
     "crowded_ppm": 0.25,
+    "weak_peak_shift": true,
     "mass_error_tail": 0.1,
     "iterations": 150,
     "fdr": 0.05,
