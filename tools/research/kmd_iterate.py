@@ -36,6 +36,8 @@ HETERO = {
     "P": (30.97376163, 1),
     "D": (2.0141017778, 1),
 }
+# (нужно соседей, допуск ppm), от мягкого условия к строгому
+LIMITS = ((1, 0.4), (2, 0.4), (1, 0.25), (2, 0.25), (3, 0.4), (2, 0.15), (3, 0.15))
 CLASSES = [
     ("", 1), ("N", 1), ("S", 1), ("", 2), ("N", 2), ("S", 2), ("NN", 1),
     ("NS", 1), ("NN", 2), ("NS", 2), ("SS", 1), ("NNN", 1), ("Cl", 1),
@@ -74,6 +76,11 @@ class Grid:
 
 
 grid = lru_cache(maxsize=None)(Grid)
+
+
+def value_at(values, index):
+    """Значения по индексам; индекс -1 (нет узла) даёт 0."""
+    return np.where(index >= 0, values[index], 0)
 
 
 def formula(cls, index):
@@ -222,21 +229,28 @@ def grow(t, rows, x, rng, veto=True, fdr=0.05):
             firm = support(occ).ravel()
             occ.ravel()[j[free & (j >= 0) & (snr > 3)]] = True
             soft = support(occ).ravel()
-            at = lambda s, v: np.where(v >= 0, s[v], 0)
-            score[ci] = at(soft, j)
+            firm_at = value_at(firm, j)
+            score[ci] = value_at(soft, j)
             for q in range(3):
                 pool = free & (level == q)
-                for need, tol in ((1, 0.4), (2, 0.4), (1, 0.25), (2, 0.25), (3, 0.4), (2, 0.15), (3, 0.15)):  # fmt: skip
-                    base_ok = pool & (at(firm, j) >= need) & (np.abs(ppm) < tol)
+                for need, tol in LIMITS:
+                    base_ok = pool & (firm_at >= need) & (np.abs(ppm) < tol)
                     hit = None
                     for total in range(3, 11):
                         take = base_ok & (score[ci] >= total)
                         if take.sum() < 8:
                             break
-                        false = np.mean([
-                            (pool & (np.abs(e) < tol) & (at(soft, v) >= total) & (at(firm, v) >= need)).sum()
-                            for v, e in trap[ci]
-                        ])  # fmt: skip
+                        false = np.mean(
+                            [
+                                np.sum(
+                                    pool
+                                    & (np.abs(e) < tol)
+                                    & (value_at(soft, v) >= total)
+                                    & (value_at(firm, v) >= need)
+                                )
+                                for v, e in trap[ci]
+                            ]
+                        )
                         if (false + 0.5) / take.sum() <= fdr:
                             hit = take
                             break

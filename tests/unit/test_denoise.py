@@ -59,9 +59,9 @@ def test_denoise_original_preserves_signals_and_reduces_noise(set_dir: Path):
     print(f"[{set_dir.name}] signal_recall={signal_recall:.3f}")
     print(f"[{set_dir.name}] noise_retention={noise_retention:.3f}")
 
-    assert signal_recall >= 0.90, (
-        f"{set_dir.name}: denoise удаляет слишком много сигналов"
-    )
+    assert (
+        signal_recall >= 0.90
+    ), f"{set_dir.name}: denoise удаляет слишком много сигналов"
     assert noise_retention <= 0.80, f"{set_dir.name}: denoise слишком слабо чистит шум"
 
 

@@ -407,9 +407,11 @@ class Spectrum:
             if result.status != "ok":
                 logger.warning(
                     "Шумоподавление: %s — спектр оставлен без изменений",
-                    "список уже обрезан, шум не виден"
-                    if result.status == "truncated"
-                    else "шум и сигнал не разделяются",
+                    (
+                        "список уже обрезан, шум не виден"
+                        if result.status == "truncated"
+                        else "шум и сигнал не разделяются"
+                    ),
                 )
                 return self.copy()
             threshold = result.threshold * force * scale
