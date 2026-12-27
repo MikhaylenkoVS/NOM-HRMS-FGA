@@ -13,11 +13,14 @@ from src.core.spectrum import (
 )
 from src.core.spectrum._posterior import (
     C13_STEP,
+    _isotope_masked,
     accept,
     assign_posterior,
     build_lattice,
     dianion_rows,
+    hidden_dianions,
     is_applicable,
+    minor_satellites,
 )
 
 
@@ -127,3 +130,65 @@ def test_needs_instrument_noise(spectrum):
     assert is_applicable(src.table, "[M-H]-")
     assert not is_applicable(src.table, "[M+H]+")
     assert not is_applicable(src.table.drop(columns="noise"), "[M-H]-")
+
+
+def test_masked_isotope_is_not_penalised():
+    mz = np.array([400.0, 400.0 + C13_STEP - 1.5e-3])
+    assert _isotope_masked(mz, np.array([100.0, 500.0]), 1)[0]
+    assert not _isotope_masked(mz, np.array([100.0, 5.0]), 1)[0]
+    far = np.array([400.0, 400.0 + C13_STEP - 6e-3])
+    assert not _isotope_masked(far, np.array([100.0, 500.0]), 1)[0]
+
+
+def test_local_calibration_follows_edges(spectrum):
+    src, _ = spectrum
+    bent = src.copy()
+    mz = bent.table["mass"].to_numpy()
+    true = np.interp(mz, [220, 400, 550, 700], [-0.6, 0.0, 0.0, 1.0])
+    bent.table["mass"] = mz * (1 - true * 1e-6)
+    _, straight = assign_posterior(src.copy(), FormulaSearchConfig())
+    _, info = assign_posterior(bent, FormulaSearchConfig())
+    total = straight["singly"] + straight["doubly"]
+    assert info["singly"] + info["doubly"] > 0.95 * total
+
+
+def test_minor_satellites_need_predicted_intensity():
+    counts, charge = np.array([[20, 20, 10, 0, 1]]), np.array([1])
+    mz = np.array([451.07, 451.07 + 1.9957959, 451.07 + 2 * C13_STEP])
+    free = np.array([False, True, True])
+    good = minor_satellites(
+        mz, np.array([1000.0, 45.0, 23.0]), free, np.array([0]), counts, charge
+    )
+    assert good == {1: (0, "34S"), 2: (0, "13C2")}
+    bad = np.array([1000.0, 400.0, 400.0])
+    assert not minor_satellites(mz, bad, free, np.array([0]), counts, charge)
+
+
+def test_same_mass_without_isotopes_has_no_charge():
+    """X- и 2X2- при слабом сигнале: состав без выбора заряда."""
+    rng = np.random.default_rng(6)
+    cfg = FormulaSearchConfig()
+    ranges = tuple((e, *cfg.ranges[e]) for e in "CHONS")
+    lattice = build_lattice(801.0, ranges, cfg.max_hc, cfg.max_oc)
+    c, h, o, n, s = lattice.counts.T.astype(float)
+    pool = (lattice.charge == 1) & (n + s == 0) & (lattice.mz > 220)
+    pool &= (lattice.mz < 500) & (o / c > 0.25) & (o / c < 0.75)
+    j = np.flatnonzero(pool & (h / c > 0.7) & (h / c < 1.5))
+    mz = lattice.mz[j] * (1 + rng.normal(0, 0.1, len(j)) * 1e-6)
+    pairs = np.flatnonzero((lattice.charge == 2) & (n + s == 0))
+    both = np.isin(np.round(lattice.mz[j], 6), np.round(lattice.mz[pairs], 6))
+    table = pd.DataFrame({"mass": mz, "intensity": 5.0, "noise": 1.0})
+    out, info = assign_posterior(Spectrum(table=table), cfg)
+    family = out.table["formula_family"].notna().to_numpy()
+    assert both.all()
+    assert info["charge_unknown"] == family.sum()
+    assert not (family & out.table["brutto"].notna()).any()
+
+
+def test_half_step_satellite_of_mixed_peak():
+    mz = np.array([361.0929, 361.0929 + C13_STEP / 2, 362.0963])
+    free = np.array([False, True, False])
+    signal = np.array([1000.0, 60.0, 180.0])
+    assert hidden_dianions(mz, signal, free, np.array([0])) == {1: 0}
+    mz[1] += 2e-3
+    assert not hidden_dianions(mz, signal, free, np.array([0]))

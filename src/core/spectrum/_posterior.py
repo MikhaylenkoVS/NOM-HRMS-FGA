@@ -8,6 +8,11 @@
 * числа формул класса на 1 Да: чем гуще решётка, тем дешевле совпадение;
 * отклонения массы с погрешностью, зависящей от S/N;
 * положения пика 13C: +1.00335 Да при z = 1 и +0.50168 Да при z = 2.
+  Если место 13C закрыто более сильным соседом, его отсутствие не штрафуется.
+
+``[M-H]-`` состава X и ``[M-2H]2-`` состава 2X имеют одинаковое m/z. Когда
+изотопы их не различают, состав записывается в ``formula_family`` без выбора
+заряда; в серии такие пики не идут.
 
 P, F, Cl, Br, I не рассматриваются: масса с точностью 0.1-0.3 ppm их не
 доказывает, а перебор даёт десятки случайных совпадений на пик.
@@ -109,6 +114,102 @@ def _isotope_ratio(mz, intensity, step):
     return np.where(j >= 0, intensity[j] / intensity, 0.0)
 
 
+def _isotope_masked(mz, intensity, z):
+    """Место 13C закрыто соседом сильнее ожидаемого спутника.
+
+    Ближе ~2.3 ширин пика Orbitrap (2.2 мДа при m/z 400, рост как m^1.5)
+    слабый пик сливается с сильным и в списке отсутствует; до 3.5 мДа рядом с
+    соседом сильнее втрое он ещё виден, но занижен.
+    """
+    target = mz + C13_STEP / z
+    reach = CFG["isotope_mask_mda"] * 1e-3 * (target / 400.0) ** 1.5
+    wide = 1.6 * reach
+    own = target * CFG["isotope_ppm"] * 1e-6
+    expected = intensity * C13_RATIO * mz * z / 20
+    lo = np.searchsorted(mz, target - wide)
+    hi = np.searchsorted(mz, target + wide)
+    masked = np.zeros(len(mz), dtype=bool)
+    for step in range(int((hi - lo).max(initial=0))):
+        k = np.minimum(lo + step, len(mz) - 1)
+        gap = np.abs(mz[k] - target)
+        need = np.where(gap < reach, expected, 3 * expected)
+        masked |= (lo + step < hi) & (gap > own) & (intensity[k] > need)
+    return masked
+
+
+def _nearest(grid, x):
+    j = np.clip(np.searchsorted(grid, x), 1, len(grid) - 1)
+    return np.where(x - grid[j - 1] < grid[j] - x, j - 1, j)
+
+
+def local_offset(mz, intensity, snr, lattice):
+    """Остаточный сдвиг масс (ppm) вдоль спектра по надёжным ``[M-H]-`` CHO.
+
+    Общая калибровка — гладкий полином, а у склеенных спектров есть скачки на
+    границах сегментов и уход на краях. Опоры: пики S/N > 10 с 13C нужной силы
+    и без пика на полушаге (не z = 2); ниже m/z 260, где 13C слаб, — все пики
+    S/N > 10. Сдвиг прослеживается окнами от m/z 430 к краям, затем берётся
+    скользящая медиана по 21 опоре.
+    """
+    grid = lattice.per_class.get(100, np.empty(0))
+    zero = np.zeros(len(mz))
+    if len(grid) < 2:
+        return zero
+    carbon = mz / 20.0
+    first = _isotope_ratio(mz, intensity, C13_STEP) / (C13_RATIO * carbon)
+    half = _isotope_ratio(mz, intensity, C13_STEP / 2)
+    good = (first > 0.6) & (first < 1.8) & (half < 0.03)
+    ref = (snr > 10) & (good | (mz < 260))
+    x = mz[ref]
+    if len(x) < 30:
+        return zero
+
+    def deviation(shift):
+        y = x * (1 + shift * 1e-6)
+        return (grid[_nearest(grid, y)] - x) / x * 1e6
+
+    centers, track = [], []
+    for step in (15.0, -15.0):
+        last, center = 0.0, 430.0
+        while x[0] - 15 < center < x[-1] + 15:
+            dev = deviation(last)
+            z = (np.abs(x - center) < 15) & (np.abs(dev - last) < 0.8)
+            if z.sum() >= 6:
+                core = np.median(dev[z])
+                close = z & (np.abs(dev - core) < 0.4)
+                if close.sum() >= 5:
+                    last = float(np.median(dev[close]))
+            centers.append(center)
+            track.append(last)
+            center += step
+    order = np.argsort(centers)
+    rough = np.interp(x, np.array(centers)[order], np.array(track)[order])
+    dev = (grid[_nearest(grid, x * (1 + rough * 1e-6))] - x) / x * 1e6
+    keep = np.abs(dev - rough) < 0.5
+    x, dev = x[keep], dev[keep]
+    if len(x) < 30:
+        return zero
+    half_window = 10
+    local = np.array(
+        [
+            np.median(dev[max(0, i - half_window) : i + half_window + 1])
+            for i in range(len(x))
+        ]
+    )
+    return np.interp(mz, x, local)
+
+
+def _crowded(mz, intensity):
+    """Рядом сосед впятеро сильнее: центр слабого пика сдвинут интерференцией."""
+    reach = 2 * CFG["isotope_mask_mda"] * 1e-3 * (mz / 400.0) ** 1.5
+    lo, hi = np.searchsorted(mz, mz - reach), np.searchsorted(mz, mz + reach)
+    out = np.zeros(len(mz), dtype=bool)
+    for step in range(int((hi - lo).max(initial=0))):
+        k = np.minimum(lo + step, len(mz) - 1)
+        out |= (lo + step < hi) & (intensity[k] > 5 * intensity)
+    return out
+
+
 def find_c13(mz, intensity):
     """Для каждого пика: индекс родителя, если это его сателлит 13C, и заряд."""
     parent = np.full(len(mz), -1)
@@ -138,12 +239,55 @@ def _local_density(mz):
     return 0.1 + 0.9 * (near - 1) / np.maximum(total, 1) / 0.02
 
 
+def minor_satellites(mz, intensity, free, parents, counts, charge):
+    """Спутники 13C2, 34S и 18O известных ионов среди пиков ``free``.
+
+    Состав родителя известен, поэтому сила спутника предсказана; допуск
+    0.5-1.8 от неё и 0.6 ppm. Возвращает ``{пик: (родитель, метка)}``.
+    """
+    c, o, s = (counts[:, i].astype(float) for i in (0, 2, 4))
+    kinds = (
+        ("13C2", 2 * C13_STEP, (C13_RATIO * c) ** 2 / 2),
+        ("34S", 1.9957959, 0.0447 * s),
+        ("18O", 2.0042449, 0.00205 * o),
+    )
+    found = {}
+    for label, step, expected in kinds:
+        target = mz[parents] + step / charge
+        j = _peak_at(mz, intensity, target, 0.6)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            ratio = intensity[j] / intensity[parents] / expected
+        ok = (j >= 0) & (expected > 0) & free[j] & (ratio > 0.5) & (ratio < 1.8)
+        for k in np.flatnonzero(ok):
+            found.setdefault(int(j[k]), (int(parents[k]), label))
+    return found
+
+
+def hidden_dianions(mz, intensity, free, parents):
+    """Пики 13C от 2X2-, чей основной пик совпал с сильным X-.
+
+    Такой спутник стоит на +0.50168 Да от однозарядного пика и слабее, чем
+    требовал бы чистый дианион, поэтому ``find_c13`` его не признаёт. У
+    однозарядных ионов дробная часть массы 0.4-0.8 здесь не встречается.
+    """
+    j = _peak_at(mz, intensity, mz[parents] + C13_STEP / 2, 0.6)
+    part = mz[j] % 1
+    ok = (j >= 0) & free[j] & (part > 0.45) & (part < 0.75) & (mz[j] < 600)
+    ok &= intensity[j] < intensity[parents]
+    return {int(a): int(b) for a, b in zip(j[ok], parents[ok])}
+
+
 def _design(mz, lo, hi):
     return np.vander((np.clip(mz, lo, hi) - 500.0) / 300.0, _DEGREE + 1)
 
 
-def posterior(mz, snr, iso1, iso2, lattice: Lattice) -> pd.DataFrame:
-    """Лучшая гипотеза каждого пика: ``P``, ``index`` в решётке, ``ppm``."""
+def posterior(mz, snr, iso1, iso2, lattice: Lattice, masked=None, crowded=None):
+    """Лучшая гипотеза каждого пика: ``P``, ``index`` в решётке, ``ppm``.
+
+    ``P_family`` — сумма по гипотезам с тем же m/z (X- и 2X2-).
+    ``crowded`` — пики с сильным соседом, для них погрешность массы больше.
+    ``masked`` — пара масок «место 13C закрыто» для z = 1 и z = 2.
+    """
     window = CFG["window_ppm"]
     lo = np.searchsorted(lattice.mz, mz * (1 - window * 1e-6))
     hi = np.searchsorted(lattice.mz, mz * (1 + window * 1e-6))
@@ -151,7 +295,9 @@ def posterior(mz, snr, iso1, iso2, lattice: Lattice) -> pd.DataFrame:
     row = np.repeat(np.arange(len(mz)), size)
     idx = np.arange(size.sum()) - np.repeat(np.cumsum(size) - size, size)
     idx += np.repeat(lo, size)
-    out = pd.DataFrame({"P": 0.0, "index": -1, "ppm": np.nan}, index=range(len(mz)))
+    out = pd.DataFrame(
+        {"P": 0.0, "index": -1, "ppm": np.nan, "P_family": 0.0}, index=range(len(mz))
+    )
     if not len(row):
         return out
     ppm = (lattice.mz[idx] - mz[row]) / mz[row] * 1e6
@@ -170,6 +316,9 @@ def posterior(mz, snr, iso1, iso2, lattice: Lattice) -> pd.DataFrame:
     seen = np.where(charge == 1, iso1[row], iso2[row]) / expected
     visible = expected * snr[row] > CFG["isotope_min_snr"]
     agree = (seen > 0.4) & (seen < 1.8)
+    if masked is not None:
+        hidden = np.where(charge == 1, masked[0][row], masked[1][row])
+        visible &= agree | ~hidden
     isotope = np.where(visible, np.where(agree, 1.5, -3.0), 0.0)
 
     level = np.digitize(np.log2(snr), [1.5, 2.5, 3.5, 5.0, 7.0])
@@ -182,20 +331,33 @@ def posterior(mz, snr, iso1, iso2, lattice: Lattice) -> pd.DataFrame:
     design = _design(mz, x_lo, x_hi)
     drift = np.zeros(_DEGREE + 1)
 
+    tail = np.where(visible & agree, CFG["mass_error_tail"], 0.0)
+    extra = np.zeros(len(row))
+    if crowded is not None:
+        extra = CFG["crowded_ppm"] ** 2 * crowded[row]
     for _ in range(CFG["iterations"]):
-        s = sigma[level[row]]
+        s = np.sqrt(sigma[level[row]] ** 2 + extra)
         dev = ppm - (design @ drift)[row]
         with np.errstate(divide="ignore"):
             log_p = np.log(share[group[row], cls])
-        log_p = log_p + prior + isotope - 0.5 * (dev / s) ** 2 - np.log(s * 2.5066)
+        # Ошибки масс Orbitrap имеют тяжёлый хвост (доля tail втрое шире).
+        # Он допускается, только если формулу подтверждает видимый пик 13C.
+        core = (1 - tail) * np.exp(-0.5 * (dev / s) ** 2)
+        core += tail / 3 * np.exp(-0.5 * (dev / (3 * s)) ** 2)
+        with np.errstate(divide="ignore"):
+            log_p = log_p + prior + isotope + np.log(core / (s * 2.5066))
         p = np.exp(log_p)
         total = np.bincount(row, p, len(mz)) + none[group] * noise
         p = p / total[row]
         rest = none[group] * noise / total
+        pooled = np.bincount(cls, p, len(codes))
+        pooled = pooled / (pooled.sum() + rest.sum())
         for g in range(12):
             z = group[row] == g
             # Класс без хотя бы одного ожидаемого пика исключается.
-            n = np.maximum(np.bincount(cls[z], p[z], len(codes)) - 1.0, 0.0)
+            # Один псевдопик по составу всего спектра: класс, редкий среди
+            # самых сильных пиков, не получает нулевой вес.
+            n = np.maximum(np.bincount(cls[z], p[z], len(codes)) - 1.0, 0.0) + pooled
             n_none = rest[group == g].sum()
             share[g] = (n + 1e-9) / (n.sum() + n_none + 1e-9)
             none[g] = (n_none + 1e-9) / (n.sum() + n_none + 1e-9)
@@ -207,7 +369,7 @@ def posterior(mz, snr, iso1, iso2, lattice: Lattice) -> pd.DataFrame:
         )
         resid = (ppm - (design @ drift)[row]) ** 2
         for g in range(6):
-            z = cho & (level[row] == g)
+            z = cho & (level[row] == g) & (extra == 0)
             spread = ((p[z] * resid[z]).sum() + 5 * 0.04) / (p[z].sum() + 5)
             sigma[g] = np.clip(np.sqrt(spread), 0.06, 0.6)
 
@@ -216,6 +378,10 @@ def posterior(mz, snr, iso1, iso2, lattice: Lattice) -> pd.DataFrame:
     out.loc[row[first], "P"] = p[first]
     out.loc[row[first], "index"] = idx[first]
     out.loc[row[first], "ppm"] = (ppm - (design @ drift)[row])[first]
+    best_ppm = np.full(len(mz), np.nan)
+    best_ppm[row[first]] = ppm[first]
+    same = np.abs(ppm - best_ppm[row]) < 1e-3
+    out["P_family"] = np.bincount(row, p * same, len(mz))
     status = np.where(visible, np.where(agree, "confirmed", "inconsistent"), "")
     out["iso"] = "uninformative"
     out.loc[row[first], "iso"] = np.where(
@@ -271,14 +437,24 @@ def assign_posterior(src, search_config, mass_min=None, mass_max=None):
         float(search_config.max_oc),
     )
     pick = np.flatnonzero(use)
+    offset = local_offset(mz, intensity, snr, lattice)
     best = posterior(
-        mz[pick],
+        (mz * (1 + offset * 1e-6))[pick],
         snr[pick],
         _isotope_ratio(mz, intensity, C13_STEP)[pick],
         _isotope_ratio(mz, intensity, C13_STEP / 2)[pick],
         lattice,
+        [_isotope_masked(mz, intensity, z)[pick] for z in (1, 2)],
+        _crowded(mz, intensity)[pick],
     )
     chosen = accept(best["P"].to_numpy(), CFG["fdr"])
+    # Ниже m/z 200 доли зарядов перенесены с больших масс, поэтому 2X2- без
+    # видимого 13C на полушаге не отличается от X-: заряд не выбирается.
+    atoms = lattice.counts[best["index"].to_numpy()]
+    twin = (atoms % 2 == 0).all(axis=1) & ((atoms[:, 1] + atoms[:, 3]) % 4 == 0)
+    twin &= lattice.charge[best["index"].to_numpy()] == 2
+    chosen &= ~(twin & (mz[pick] < 200) & (best["iso"] != "confirmed").to_numpy())
+    family = accept(best["P_family"].to_numpy(), CFG["fdr"]) & ~chosen
 
     n = len(mz)
     col = {
@@ -288,11 +464,20 @@ def assign_posterior(src, search_config, mass_min=None, mass_max=None):
         "formula_ppm": np.full(n, np.nan),
         "ion_charge": np.zeros(n, dtype=int),
         "dianion_brutto": np.full(n, None, dtype=object),
+        "formula_family": np.full(n, None, dtype=object),
+        "dianion_share": np.full(n, np.nan),
         "iso_status": np.full(n, "", dtype=object),
         "iso_satellite_of": np.full(n, None, dtype=object),
         "iso_satellite_label": np.full(n, None, dtype=object),
     }
     for i, k in enumerate(pick):
+        if family[i]:
+            j = int(best["index"].iat[i])
+            atoms = lattice.counts[j] * (2 // lattice.charge[j])
+            text = _counts_to_str(*atoms.tolist(), element_order=tuple("CHONS"))
+            col["formula_family"][k] = text
+            col["formula_P"][k] = best["P_family"].iat[i]
+            col["formula_ppm"][k] = best["ppm"].iat[i]
         if not chosen[i]:
             continue
         j = int(best["index"].iat[i])
@@ -308,6 +493,31 @@ def assign_posterior(src, search_config, mass_min=None, mass_max=None):
         col["iso_satellite_of"][k] = float(mz[parent[k]])
         col["iso_satellite_label"][k] = "13C"
         col["ion_charge"][k] = parent_z[k]
+    named = np.flatnonzero(chosen)
+    rows = best["index"].to_numpy()[named]
+    free = np.zeros(n, dtype=bool)
+    free[pick[~chosen & ~family]] = True
+    minor = minor_satellites(
+        mz, intensity, free, pick[named], lattice.counts[rows], lattice.charge[rows]
+    )
+    for k, (source, label) in minor.items():
+        col["iso_satellite_of"][k] = float(mz[source])
+        col["iso_satellite_label"][k] = label
+        col["ion_charge"][k] = col["ion_charge"][source]
+    free[list(minor)] = False
+    single = np.concatenate(
+        [pick[named][lattice.charge[rows] == 1], pick[np.flatnonzero(family)]]
+    )
+    hidden = hidden_dianions(mz, intensity, free, single)
+    carbon = np.zeros(n)
+    carbon[pick] = lattice.counts[best["index"].to_numpy(), 0]
+    carbon[pick] *= 2 / lattice.charge[best["index"].to_numpy()]
+    for k, source in hidden.items():
+        col["iso_satellite_of"][k] = float(mz[source])
+        col["iso_satellite_label"][k] = "13C"
+        col["ion_charge"][k] = 2
+        share = intensity[k] / intensity[source] / (C13_RATIO * carbon[source])
+        col["dianion_share"][source] = min(1.0, share)
 
     back = np.empty(n, dtype=int)
     back[order] = np.arange(n)
@@ -322,8 +532,11 @@ def assign_posterior(src, search_config, mass_min=None, mass_max=None):
     info = {
         "peaks": n,
         "satellites": int((parent >= 0).sum()),
+        "minor_satellites": len(minor),
+        "hidden_dianions": len(hidden),
         "singly": int(col["assign"].sum()),
-        "doubly": int((col["ion_charge"][pick] == 2).sum()),
+        "doubly": sum(text is not None for text in col["dianion_brutto"]),
+        "charge_unknown": int(family.sum()),
         "min_p": float(p.min()) if len(p) else float("nan"),
         "expected_wrong": float((1 - p).sum()),
     }

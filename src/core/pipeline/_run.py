@@ -561,7 +561,8 @@ def run_pipeline(
                     f"Формулы: пиков {info['peaks']}, спутников 13C "
                     f"{info['satellites']}, назначено [M-H]- {info['singly']} и "
                     f"[M-2H]2- {info['doubly']} (соединений только в виде "
-                    f"[M-2H]2-: {len(dianions)}); ожидаемая доля ошибок "
+                    f"[M-2H]2-: {len(dianions)}), состав без выбора заряда "
+                    f"{info['charge_unknown']}; ожидаемая доля ошибок "
                     f"{info['expected_wrong'] / max(1, info['singly'] + info['doubly']):.1%}"
                 )
                 print(f"  {note}")

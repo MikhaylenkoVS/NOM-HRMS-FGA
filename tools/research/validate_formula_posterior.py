@@ -25,14 +25,17 @@ def main(paths):
         snr = y / t["noise"].to_numpy()
         use = post.find_c13(mz, y)[0] < 0
         iso = [post._isotope_ratio(mz, y, post.C13_STEP / z) for z in (1, 2)]
+        masked = [post._isotope_masked(mz, y, post.C13_STEP / z)[use] for z in (1, 2)]
+        crowded = post._crowded(mz, y)[use]
         cfg = FormulaSearchConfig()
         lattice = post.build_lattice(
             1001.0, tuple((e, *cfg.ranges[e]) for e in "CHONS"), cfg.max_hc, cfg.max_oc
         )
+        mz = mz * (1 + post.local_offset(mz, y, snr, lattice) * 1e-6)
         zero = np.zeros(use.sum())
         saved = post.CFG["isotope_min_snr"]
         post.CFG["isotope_min_snr"] = np.inf
-        blind = post.posterior(mz[use], snr[use], zero, zero, lattice)
+        blind = post.posterior(mz[use], snr[use], zero, zero, lattice, crowded=crowded)
         post.CFG["isotope_min_snr"] = saved
         ok = post.accept(blind["P"].to_numpy(), post.CFG["fdr"])
         j = blind["index"].to_numpy()
@@ -40,6 +43,7 @@ def main(paths):
         for z in (1, 2):
             c13 = post.C13_RATIO * lattice.counts[j, 0]
             pick = ok & (lattice.charge[j] == z) & (c13 * snr[use] > 5)
+            pick &= ~masked[z - 1]
             for k, step in enumerate(("1.0034", "0.5017")):
                 r = iso[k][use][pick] / c13[pick]
                 share = np.mean((r > 0.4) & (r < 1.8))
@@ -52,7 +56,13 @@ def main(paths):
             x = mz[use] + jump
             o = np.argsort(x)
             fake = post.posterior(
-                x[o], snr[use][o], iso[0][use][o], iso[1][use][o], lattice
+                x[o],
+                snr[use][o],
+                iso[0][use][o],
+                iso[1][use][o],
+                lattice,
+                [m[o] for m in masked],
+                crowded[o],
             )
             n = post.accept(fake["P"].to_numpy(), post.CFG["fdr"]).sum()
             print(f"  сдвинутые массы: назначено {n}")

@@ -159,9 +159,12 @@
     "max_s": 1,
     "min_hc": 0.3,
     "window_ppm": 1.5,
-    "dianion_min_mz": 200.0,
+    "dianion_min_mz": 150.0,
     "isotope_ppm": 1.0,
     "isotope_min_snr": 5.0,
+    "isotope_mask_mda": 2.2,
+    "crowded_ppm": 0.25,
+    "mass_error_tail": 0.1,
     "iterations": 150,
     "fdr": 0.05,
     "min_peaks": 1000
