@@ -59,9 +59,9 @@ def test_denoise_original_preserves_signals_and_reduces_noise(set_dir: Path):
     print(f"[{set_dir.name}] signal_recall={signal_recall:.3f}")
     print(f"[{set_dir.name}] noise_retention={noise_retention:.3f}")
 
-    assert (
-        signal_recall >= 0.90
-    ), f"{set_dir.name}: denoise удаляет слишком много сигналов"
+    assert signal_recall >= 0.90, (
+        f"{set_dir.name}: denoise удаляет слишком много сигналов"
+    )
     assert noise_retention <= 0.80, f"{set_dir.name}: denoise слишком слабо чистит шум"
 
 
@@ -113,10 +113,12 @@ def test_force_is_monotone_and_actually_filters():
                 max_removed_ratio=1.0,
             ).table
         )
-        for f in (1.0, 2.0, 4.0, 8.0, 16.0)
+        for f in (0.25, 0.5, 1.0, 2.0, 16.0)
     ]
 
     assert counts == sorted(counts, reverse=True), f"немонотонно по force: {counts}"
+    # Порог сразу стоит в провале между шумом (до 10) и сигналом (1000).
+    assert counts[2] == counts[-1] == 20
     assert counts[0] > counts[-1], f"force не влияет на результат: {counts}"
 
 

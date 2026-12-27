@@ -13,12 +13,16 @@ logger = logging.getLogger(__name__)
 _GMM_MAX_COMPONENTS: int = NOISE_CFG.max_components
 _GMM_MAX_ITER: int = NOISE_CFG.max_iter
 _GMM_TOL: float = NOISE_CFG.tol
+_GMM_BINS: int = NOISE_CFG.histogram_bins
+_GMM_MIN_GAIN: float = NOISE_CFG.bic_min_gain
+_GMM_WIDTH_RATIO: float = NOISE_CFG.noise_width_ratio
+_GMM_TRUNCATED: float = NOISE_CFG.truncated_left_mass
 
 
 def denoise(
     spec,
     *,
-    force=2.0,
+    force=NOISE_CFG.force,
     intensity=None,
     quantile=None,
     intensity_relative=False,
@@ -33,7 +37,8 @@ def denoise(
     spec : Spectrum
         Input spectrum.
     force : float, keyword-only, optional
-        Multiplier applied to the auto-detected noise level. Default 2.0.
+        Multiplier applied to the auto-detected noise level. Default 1.0
+        (ровно граница шум/сигнал).
     intensity : float, keyword-only, optional
         Intensity threshold. Takes priority when given.
     quantile : float, keyword-only, optional
@@ -45,7 +50,9 @@ def denoise(
     max_removed_ratio : float or None, keyword-only, optional
         Override the safety guard: if the threshold removes more than this
         fraction of peaks, the filter is skipped. ``1.0`` disables the guard;
-        ``None`` (default) uses ``NOISE_CFG.max_removed_ratio``.
+        ``None`` (default) uses ``NOISE_CFG.max_removed_ratio`` for explicit
+        thresholds; в режиме GMM предохранитель не нужен: полный пиклист
+        Orbitrap на 90–97 % состоит из шума.
 
     Returns
     -------
@@ -80,6 +87,8 @@ def fit_gmm_1d(
     x: np.ndarray,
     n_components: int,
     *,
+    counts: np.ndarray | None = None,
+    min_var: float | None = None,
     max_iter: int = _GMM_MAX_ITER,
     tol: float = _GMM_TOL,
     random_state: int = 42,
@@ -89,82 +98,66 @@ def fit_gmm_1d(
     Parameters
     ----------
     x : np.ndarray, shape (n,)
-        Log-transformed intensities.
+        Логарифмы интенсивностей либо центры столбцов гистограммы.
     n_components : int
         Number of Gaussians in the mixture.
+    counts : np.ndarray or None
+        Число пиков в каждой точке ``x``. С гистограммой время не зависит от
+        длины пиклиста, поэтому подвыборка не нужна.
+    min_var : float or None
+        Нижняя граница дисперсии. По умолчанию ``1e-6 * var(x)``.
     max_iter : int
         Maximum EM iterations.
     tol : float
-        Convergence threshold on log-likelihood change.
+        Порог относительного изменения log-правдоподобия.
     random_state : int
-        Seed kept for API compatibility. Initialisation uses deterministic
-        equal-frequency bins, so the fitted model does not depend on it.
+        Seed kept for API compatibility: инициализация по квантилям
+        детерминирована.
 
     Returns
     -------
-    weights : np.ndarray, shape (K,)
-        Mixing coefficients (sum to 1).
-    means : np.ndarray, shape (K,)
-        Component means.
-    vars : np.ndarray, shape (K,)
-        Component variances.
+    weights, means, vars : np.ndarray, shape (K,)
+        Параметры компонент.
     log_likelihood : float
         Final log-likelihood of the data under the fitted model.
     """
-    n = len(x)
-    K = n_components
+    x = np.asarray(x, dtype=float)
+    w = np.ones(len(x)) if counts is None else np.asarray(counts, dtype=float)
+    order = np.argsort(x, kind="stable")
+    x, w = x[order], w[order]
+    n, K = w.sum(), n_components
 
-    # ── Initialisation (equal-frequency bins) ───────────────────────
-    x_sorted = np.sort(x)
-    bin_edges = np.linspace(0, n, K + 1, dtype=int)
-    means = np.array(
-        [np.mean(x_sorted[bin_edges[i] : bin_edges[i + 1]]) for i in range(K)]
-    )
-    vars = np.ones(K) * np.var(x) * 0.5  # shared initial variance
+    centre = (w * x).sum() / n
+    spread = max((w * (x - centre) ** 2).sum() / n, NOISE_CFG.eps)
+    floor = 1e-6 * spread if min_var is None else min_var
+    quantiles = np.searchsorted(np.cumsum(w) / n, (np.arange(K) + 0.5) / K)
+    means = x[np.clip(quantiles, 0, len(x) - 1)].copy()
+    if len(np.unique(means)) < K:
+        # Совпавшие центры EM не разводит: расставляем их по всей шкале.
+        means = np.linspace(x[0], x[-1], K)
+    vars = np.full(K, max(spread / K, floor))
     weights = np.full(K, 1.0 / K)
 
-    # ── EM loop ─────────────────────────────────────────────────────
     log_likelihood = -np.inf
-
     for _ in range(max_iter):
-        # E-step: responsibilities
-        log_resp = np.empty((n, K))
-        for k in range(K):
-            log_resp[:, k] = np.log(weights[k] + NOISE_CFG.eps) + _log_gaussian_pdf(
-                x, means[k], vars[k]
-            )
-
-        log_resp_max = log_resp.max(axis=1, keepdims=True)
-        resp = np.exp(log_resp - log_resp_max)
-        resp_sum = resp.sum(axis=1, keepdims=True)
-        resp /= np.maximum(resp_sum, NOISE_CFG.eps)
-
-        # M-step
-        Nk = resp.sum(axis=0)
-        weights_new = Nk / n
-        means_new = np.sum(resp * x[:, np.newaxis], axis=0) / np.maximum(
-            Nk, NOISE_CFG.eps
+        logs = np.log(weights + NOISE_CFG.eps) + _log_gaussian_pdf(
+            x[:, None], means, vars
         )
-        vars_new = np.zeros(K)
-        for k in range(K):
-            diff = x - means_new[k]
-            vars_new[k] = np.sum(resp[:, k] * diff**2) / max(Nk[k], NOISE_CFG.eps)
-
-        # Regularise: prevent variance collapse
-        vars_new = np.maximum(vars_new, 1e-6 * np.var(x))
-
-        means = means_new
-        vars = vars_new
-        weights = weights_new
-
-        # Log-likelihood
-        log_lik = np.sum(
-            np.log(np.maximum(resp_sum.flatten(), NOISE_CFG.eps))
-        ) + np.sum(log_resp_max)
-        if abs(log_lik - log_likelihood) < tol:
+        top = logs.max(axis=1, keepdims=True)
+        resp = np.exp(logs - top)
+        total = resp.sum(axis=1, keepdims=True)
+        log_lik = float((w * (top + np.log(total))[:, 0]).sum())
+        if abs(log_lik - log_likelihood) <= tol * max(1.0, abs(log_lik)):
             log_likelihood = log_lik
             break
         log_likelihood = log_lik
+
+        resp *= w[:, None] / total
+        size = np.maximum(resp.sum(axis=0), NOISE_CFG.eps)
+        weights = size / n
+        means = (resp * x[:, None]).sum(axis=0) / size
+        vars = (resp * (x[:, None] - means) ** 2).sum(axis=0) / size
+        vars = np.maximum(vars, floor)
 
     return weights, means, vars, log_likelihood
 
@@ -270,10 +263,61 @@ class NoiseThresholdResult:
     bic_values: list[float]
     """BIC value for each K = 1 .. max_components."""
 
+    status: str = "ok"
+    """``ok``; ``truncated`` — шум уже срезан; ``no_split`` — сигнал не отделён."""
+
 
 # ===========================================================================
 # Public API
 # ===========================================================================
+
+
+def _select_components(bics: list[float]) -> int:
+    """Изгиб BIC: последнее K, которое ещё даёт заметную долю общего падения.
+
+    На сотнях тысяч пиков минимум BIC уходит к предельному K: лишние гауссианы
+    подгоняют форму шума. Поэтому берём изгиб, а не минимум.
+    """
+    best = int(np.argmin(bics))
+    total = bics[0] - bics[best]
+    if best == 0 or total <= 0:
+        return 1
+    K = 1
+    while K <= best and bics[K - 1] - bics[K] >= _GMM_MIN_GAIN * total:
+        K += 1
+    return K
+
+
+def _noise_boundary(weights, means, sigmas, peak: float, lo: float, hi: float):
+    """Самая правая точка, где плотность шума ещё не ниже плотности сигнала.
+
+    Шум — компонента, образующая главный максимум гистограммы ``peak``, вместе со всеми
+    узкими компонентами рядом и левее. Сигнал — компоненты заметно шире неё
+    или сдвинутые далеко вправо. Для двух гауссиан это их пересечение.
+    """
+    grid = np.linspace(lo, hi, 4001)
+    # Логарифмы: вдали от узких компонент сами плотности обращаются в ноль.
+    dens = np.log(weights + NOISE_CFG.eps) + _log_gaussian_pdf(
+        grid[:, None], means, sigmas**2
+    )
+    mode = int(dens[int(np.abs(grid - peak).argmin())].argmax())
+    signal = (sigmas >= _GMM_WIDTH_RATIO * sigmas[mode]) | (
+        means >= means[mode] + _GMM_WIDTH_RATIO * sigmas[mode]
+    )
+    if not signal.any():
+        # Популяции одной ширины и близко: сигнал — та, что правит справа.
+        right = int(dens[-1].argmax())
+        if means[right] <= means[mode]:
+            return None
+        signal[right] = True
+    noise = ~signal
+    above = np.logaddexp.reduce(dens[:, noise], axis=1) >= np.logaddexp.reduce(
+        dens[:, signal], axis=1
+    )
+    above &= grid >= means[mode]
+    if not above.any() or above[-1]:
+        return None
+    return float(grid[np.flatnonzero(above)[-1]])
 
 
 def compute_noise_threshold(
@@ -282,84 +326,69 @@ def compute_noise_threshold(
     max_components: int = _GMM_MAX_COMPONENTS,
     random_state: int = 42,
 ) -> NoiseThresholdResult:
-    """Determine the noise/signal intensity threshold via GMM + BIC.
+    """Граница шум/сигнал по смеси гауссиан на lg I (или lg S/N).
 
-    Algorithm
-    ---------
-    1. Log-transform intensities: x = log10(I).
-    2. For K = 1 .. max_components, fit a 1-D GMM and record BIC.
-    3. Select K* = argmin(BIC).
-    4. Find the intersection of the two lowest-mean Gaussians.
-    5. Return 10^x_intersection as the intensity threshold.
+    Независимая реализация подхода Potemkin, Proskurnin, Volkov
+    (Anal. Chem. 2024, 96, 5455, doi:10.1021/acs.analchem.3c05453).
 
-    Parameters
-    ----------
-    intensities : np.ndarray
-        Array of positive intensity values.
-    max_components : int
-        Maximum number of Gaussian components to consider.
-    random_state : int
-        Seed for reproducible GMM initialisation.
+    1. ``x = lg I`` по всем пикам, без подвыборки (гистограмма).
+    2. GMM для ``K = 1 .. max_components``; K выбирается по изгибу BIC.
+    3. Компоненты делятся на шумовые и сигнальные (:func:`_noise_boundary`).
+    4. Порог — пересечение суммарных плотностей шума и сигнала.
 
-    Returns
-    -------
-    NoiseThresholdResult
+    Если главный максимум плотности стоит на левом краю и провала между шумом
+    и сигналом нет, список уже обрезан и шум не наблюдается: порог 0, ``status="truncated"``.
     """
-    if len(intensities) == 0:
-        return NoiseThresholdResult(
-            threshold=0.0, threshold_log=-np.inf, n_components=1, bic_values=[]
+    values = np.asarray(intensities, dtype=float)
+    values = values[np.isfinite(values) & (values > 0)]
+
+    def keep_all(status: str, K: int = 1, bics=()) -> NoiseThresholdResult:
+        return NoiseThresholdResult(0.0, -np.inf, K, list(bics), status)
+
+    if len(values) == 0:
+        return keep_all("no_split")
+    x = np.log10(values)
+    if np.ptp(x) <= NOISE_CFG.eps:
+        return keep_all("no_split")
+
+    counts, edges = np.histogram(x, _GMM_BINS)
+    centres = (edges[1:] + edges[:-1]) / 2
+    step = edges[1] - edges[0]
+
+    models, bics = [], []
+    for K in range(1, min(max_components, len(np.unique(x))) + 1):
+        model = fit_gmm_1d(
+            centres, K, counts=counts, min_var=step**2, random_state=random_state
         )
+        models.append(model)
+        bics.append(float(bic(model[3], K * 3 - 1, len(x))))
 
-    # Subsample for performance: GMM on 5 000 points is instant,
-    # 500 000 would allocate an n×K matrix (7.5M elements) per EM iteration.
-    n_total = len(intensities)
-    if n_total > NOISE_CFG.subsample_max_points:
-        rng = np.random.default_rng(42)
-        idx = rng.choice(n_total, NOISE_CFG.subsample_max_points, replace=False)
-        x = np.log10(intensities[idx])
-    else:
-        x = np.log10(intensities)
-    n = len(x)
-
-    bics: list[float] = []
-    best_model: tuple | None = None
-    best_K: int = 1
-
-    for K in range(1, min(max_components, n) + 1):
-        weights, means, vars_arr, log_lik = fit_gmm_1d(x, K, random_state=random_state)
-        n_params = K * 3 - 1  # K means + K vars + (K-1) independent weights
-        bics.append(bic(log_lik, n_params, n))
-
-        if K == 1 or bics[-1] < bics[best_K - 1]:
-            best_K = K
-            best_model = (weights, means, vars_arr)
-
-    if best_model is None:
-        return NoiseThresholdResult(
-            threshold=0.0, threshold_log=-np.inf, n_components=1, bic_values=bics
-        )
-
-    weights, means, vars_arr = best_model
-
-    # Sort components by mean (ascending)
-    order = np.argsort(means)
-    means = means[order]
-    vars_arr = vars_arr[order]
-    weights = weights[order]
-
+    best_K = _select_components(bics)
     if best_K == 1:
-        # Single component -- use mean as "threshold" (no real noise/signal split)
-        x_thr = means[0]
-    else:
-        mu1, mu2 = means[0], means[1]
-        sigma1, sigma2 = np.sqrt(vars_arr[0]), np.sqrt(vars_arr[1])
-        pi1, pi2 = weights[0], weights[1]
-        x_thr = gaussian_intersection(mu1, sigma1, pi1, mu2, sigma2, pi2)
+        return keep_all("no_split", 1, bics)
+    weights, means, vars_arr, _ = models[best_K - 1]
 
-    thr = 10.0**x_thr
-    return NoiseThresholdResult(
-        threshold=float(thr),
-        threshold_log=float(x_thr),
-        n_components=best_K,
-        bic_values=[float(v) for v in bics],
+    coarse, c_edges = np.histogram(x, min(60, max(10, int(len(x) ** 0.5))))
+    top = int(coarse.argmax())
+    peak = c_edges[top]
+    x_thr = _noise_boundary(
+        weights,
+        means,
+        np.sqrt(vars_arr),
+        (peak + c_edges[top + 1]) / 2,
+        x.min(),
+        x.max(),
     )
+    if np.mean(x < peak) < _GMM_TRUNCATED:
+        # Слева от максимума пусто: либо шум уже срезан, либо он очень узкий.
+        # Во втором случае порог попадает в провал между двумя группами пиков.
+        valley = False
+        if x_thr is not None:
+            k = int(np.clip(np.searchsorted(c_edges, x_thr) - 1, 0, len(coarse) - 1))
+            valley = coarse[k] < 0.5 * coarse[k:].max()
+        if not valley:
+            return keep_all("truncated", best_K, bics)
+
+    if x_thr is None:
+        return keep_all("no_split", best_K, bics)
+    return NoiseThresholdResult(float(10.0**x_thr), x_thr, best_K, bics)

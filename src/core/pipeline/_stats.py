@@ -90,12 +90,16 @@ class PipelineRunResult:
         Только ошибки этапов: загрузка, назначение формул, сборка таблицы и
         сохранение результата. Предупреждения (визуализация, Van Krevelen)
         сюда не попадают.
+    dianions : pandas.DataFrame
+        Соединения, найденные только как ``[M-2H]2-``. Серии для них не
+        ищутся. Пусто при выборе формул по правилам.
     """
 
     table: pd.DataFrame
     stats: PipelineStats
     messages: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
+    dianions: pd.DataFrame = field(default_factory=pd.DataFrame)
 
     @property
     def ok(self) -> bool:

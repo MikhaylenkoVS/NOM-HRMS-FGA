@@ -46,6 +46,8 @@ def build_result_table(src, df_dmet, df_dacet, drop_isotope_satellites: bool = T
         "iso_status",
         "iso_dev",
         "iso_halogen_unconfirmed",
+        "formula_P",
+        "formula_ppm",
     ):
         if extra in src.table.columns:
             base_cols.append(extra)
@@ -86,6 +88,10 @@ def build_result_table(src, df_dmet, df_dacet, drop_isotope_satellites: bool = T
 
     if drop_isotope_satellites:
         base = base[base["iso_satellite_of"].isna()].copy()
+
+    if "dianion_brutto" in src.table.columns:
+        doubly = set(src.table["dianion_brutto"].dropna())
+        base["also_dianion"] = base["brutto"].isin(doubly)
 
     base["mass_key"] = base["mass"].round(4)
 
@@ -175,6 +181,9 @@ def build_result_table(src, df_dmet, df_dacet, drop_isotope_satellites: bool = T
         "mass",
         "intensity",
         "brutto",
+        "formula_P",
+        "formula_ppm",
+        "also_dianion",
         "iso_status",
         "iso_dev",
         "iso_halogen_unconfirmed",

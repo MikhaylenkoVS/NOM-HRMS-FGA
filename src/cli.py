@@ -249,7 +249,22 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         default=None,
         help="исправить массы трёх спектров по формулам CHO до назначения формул "
-        "(нужна колонка noise из RAW)",
+        "(нужна колонка noise из RAW; включено по умолчанию)",
+    )
+    p.add_argument(
+        "--no-calibrate-masses",
+        dest="calibrate_masses",
+        action="store_false",
+        default=None,
+        help="не исправлять массы",
+    )
+    p.add_argument(
+        "--formula-selection",
+        choices=["auto", "posterior", "rules"],
+        default=None,
+        help="posterior — вероятность формулы с учётом заряда 1 и 2 и пика 13C "
+        "(C/H/O/N/S, нужна колонка noise), rules — прежние правила, auto — "
+        "posterior при наличии noise (по умолчанию)",
     )
     p.add_argument(
         "--noise-source",
@@ -441,6 +456,7 @@ def main(argv=None) -> int:
         "instrument_profile",
         "noise_source",
         "calibrate_masses",
+        "formula_selection",
     ):
         if getattr(args, key) is not None:
             kwargs[key] = getattr(args, key)
@@ -493,6 +509,7 @@ def main(argv=None) -> int:
             "noise_source",
             "instrument_profile",
             "calibrate_masses",
+            "formula_selection",
         )
         if any(key in kwargs for key in single):
             print(
@@ -558,6 +575,12 @@ def main(argv=None) -> int:
             from src.core.pipeline._export import export_result_table
 
             export_result_table(res.table, args.output)
+            dianions = getattr(res, "dianions", None)
+            if dianions is not None and not dianions.empty:
+                from pathlib import Path
+
+                out = Path(args.output)
+                export_result_table(dianions, str(out.with_stem(out.stem + "_z2")))
         else:
             res.table.to_csv(sys.stdout, index=False, sep=";")
     except Exception as e:
