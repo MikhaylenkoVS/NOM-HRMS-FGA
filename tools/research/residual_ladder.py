@@ -8,10 +8,10 @@ CLASSES в окне 0.9 ppm; оценку даёт бустинг по приз�
 1.5–12 мДа. Доля ложных q считается по сдвинутым пикам.
 0. CHO с z = 3: дробная масса 0.33–0.42 или 0.66–0.76 и сосед с шагом 1/3.
 1. q <= 5%, отрыв от второго варианта. 2. q <= 10%, то же.
-3. q <= 20%, варианты перечислены. 4. Лучший кандидат, не доказательство.
-Боковые лепестки сильных пиков исключаются, если зона 1–2.6 мДа (при m/z 400,
-масштаб m^1.5) заселена втрое плотнее контрольной 5.4–7 мДа; для пиков без
-формулы проверка повторяется с менее сильными соседями.
+3. q <= 20%. 4. Лучший кандидат, не доказательство. В variants — все прочие.
+Ступени 3 и 4 — статус "неоднозначно": отнесение есть, формула не установлена.
+Искажения на крыльях сильных пиков исключаются по избытку над фоном пар
+(расстояние в мДа при m/z 400, масштаб m^1.5), P >= 0.5 и во всех третях масс.
 """
 
 import argparse
@@ -34,7 +34,7 @@ CLASSES = [
 ]
 TOL, DECOYS = 0.9, 6
 STAGES = ((1, 0.05, 0.7, 5), (2, 0.10, 0.7, 4), (3, 0.20, -1.0, 1), (4, 2.0, -1.0, 1))
-LOBE, CONTROL = (1.0, 2.6), (5.4, 7.0)
+WING, WING_STEP = 3.6, 0.4
 ROW, CLS, IDX, PPM = range(4)
 
 
@@ -133,6 +133,21 @@ def candidates(x, snr, logy, net, assigned, allx, ally):
     return np.concatenate(out)
 
 
+def options(x, assigned):
+    """Все свободные составы в окне TOL для каждой массы, ближайшие первыми."""
+    rows = [[] for _ in x]
+    for cls in CLASSES:
+        index, mz = allowed(cls)
+        taken = assigned.get(cls, ([],))[0]
+        lo = np.searchsorted(mz, x * (1 - TOL * 1e-6))
+        hi = np.searchsorted(mz, x * (1 + TOL * 1e-6), side="right")
+        for r in np.flatnonzero(hi > lo):
+            for j in range(lo[r], hi[r]):
+                if index[j] not in taken:
+                    rows[r].append((abs(mz[j] - x[r]) / x[r] * 1e6, cls, int(index[j])))
+    return [sorted(v) for v in rows]
+
+
 def score(target, decoy):
     """Оценки целей и ложных; пики обучения и оценки не пересекаются."""
     data = np.r_[target, decoy]
@@ -176,29 +191,59 @@ def q_values(top, decoy):
     return np.minimum(q, 1)
 
 
-def near_strong(t, part, zone, ratio=8, strong=40):
-    """Пик в зоне лепестка: рядом сосед с S/N > strong, сильнее в ratio раз."""
+def wing_pairs(t, part):
+    """Слабый пик и сильный сосед (S/N > 15, сильнее втрое) до 9 единиц."""
     x, y, snr = (t[c].to_numpy() for c in ("x", "intensity", "snr"))
     out = []
-    for a, b in zip(part["x"], part["intensity"]):
+    for row, (a, b, s) in enumerate(zip(part["x"], part["intensity"], part["snr"])):
         k = (a / 400) ** 1.5 * 1e-3
-        lo, hi = np.searchsorted(x, [a - zone[1] * k, a + zone[1] * k])
-        d = np.abs(x[lo:hi] - a)
-        out.append(
-            ((y[lo:hi] > ratio * b) & (snr[lo:hi] > strong) & (d > zone[0] * k)).any()
-        )
-    return np.array(out, dtype=bool)
+        lo, hi = np.searchsorted(x, [a - 9 * k, a + 9 * k])
+        for j in lo + np.flatnonzero((y[lo:hi] > 3 * b) & (snr[lo:hi] > 15)):
+            out.append((row, (a - x[j]) / k, snr[j], s))
+    return np.array(out).reshape(-1, 4)
 
 
-def late_lobes(t, part):
-    """Лепестки менее сильных соседей — только среди пиков без формулы."""
-    rest = ~part["stage"].between(0, 3) & ~part["lobe"]
-    lobe = near_strong(t, part[rest], LOBE, 3, 15)
-    control = near_strong(t, part[rest], CONTROL, 3, 15).sum()
-    print(f"  остаток: зона лепестков {lobe.sum()}, контрольная {control}")
-    if lobe.sum() >= 3 * max(control, 10):
-        part.loc[rest[rest].index[lobe], "lobe"] = True
-    return part
+def excess(side, step, far, group, size):
+    """1 - фон / наблюдение для каждой пары в ячейке (сторона, шаг, группа)."""
+    base = np.bincount(group[far], minlength=size) / (2 * 4 / WING_STEP)
+    p = np.zeros(len(group))
+    for sign in (0, 1):
+        for k in range(int(WING / WING_STEP)):
+            cell = (side == sign) & (step == k)
+            seen = np.bincount(group[cell], minlength=size)
+            chance = 1 - (base + 0.5) / np.maximum(seen, 0.5)
+            p[cell] = np.clip(chance, 0, 1)[group[cell]]
+    return p
+
+
+def wing_probability(t, part):
+    """P(пик — искажение на крыле соседа) = 1 - фон / наблюдение.
+
+    Ячейка: сторона, расстояние по 0.4 мДа, S/N соседа и S/N пика. Фон — те же
+    пары на расстоянии 5–9 мДа. Искажение постоянно по частоте, его расстояние
+    растёт как m^1.5, поэтому избыток нужен в каждой трети масс. Химические
+    пары (C3/SH4 — 3.37 мДа) стоят на постоянном расстоянии и условие не проходят.
+    """
+    pairs = wing_pairs(t, part)
+    p = np.zeros(len(part))
+    if not len(pairs):
+        return p
+    row, d = pairs[:, 0].astype(int), pairs[:, 1]
+    side, step = (d > 0).astype(int), np.floor(np.abs(d) / WING_STEP).astype(int)
+    far = np.abs(d) >= 5
+    group = 4 * np.digitize(pairs[:, 2], [40, 80, 160])
+    group = group + np.digitize(pairs[:, 3], [1.6, 2.2, 3.0])
+    chance = excess(side, step, far, group, 16)
+    x = part["x"].to_numpy()[row]
+    third = np.digitize(x, np.quantile(x, [1 / 3, 2 / 3]))
+    local = excess(side, step, far, third, 3)
+    for sign in (0, 1):
+        for k in range(int(WING / WING_STEP)):
+            cell = (side == sign) & (step == k)
+            if len(set(third[cell])) < 3 or local[cell].min() < 0.4:
+                chance[cell] = 0
+    np.maximum.at(p, row, chance)
+    return p
 
 
 def triple_seed(x):
@@ -258,13 +303,12 @@ def ladder(t, seed=0):
     n, assigned = len(part), known(t)
     x, snr = part["x"].to_numpy(), part["snr"].to_numpy()
     logy = np.log(part["intensity"].to_numpy())
-    lobe, control = near_strong(t, part, LOBE), near_strong(t, part, CONTROL).sum()
-    print(f"  зона лепестков {lobe.sum()}, контрольная {control}")
-    if lobe.sum() < 3 * max(control, 10):
-        lobe[:] = False
+    wing = wing_probability(t, part)
+    lobe = wing >= 0.5
+    print(f"  искажения на крыльях: {lobe.sum()}, ошибочно среди них ~", end="")
+    print(f"{(1 - wing[lobe]).sum():.0f}")
     stage, q = np.full(n, -1), np.ones(n)
     number, index = np.full(n, -1), np.full(n, -1)
-    variants = [[] for _ in range(n)]
 
     def add(cls, i, y):
         a, b = assigned.get(cls, (np.zeros(0, int), np.zeros(0)))
@@ -308,26 +352,37 @@ def ladder(t, seed=0):
             if level < 3:
                 for cls, v in new.items():
                     add(cls, *map(np.array, zip(*v)))
-            else:
-                for f, c, i, ppm in target[:, :4]:
-                    r = free[int(f)]
-                    same = (int(c), int(i)) == (number[r], index[r])
-                    if stage[r] == level and not same and ppm < 0.6:
-                        variants[r].append((ppm, CLASSES[int(c)], int(i)))
             print(f"  ступень {level}: +{len(used)}", flush=True)
             if len(used) < 0.004 * n:
                 break
     part["stage"], part["q"], part["lobe"] = stage, q, lobe
+    part["wing"] = wing
     part["cls"] = [CLASSES[k][0] if k >= 0 else "" for k in number]
     part["z"] = [CLASSES[k][1] if k >= 0 else 0 for k in number]
     part["index"] = index
+    part["status"] = np.select(
+        [lobe, stage < 0, stage <= 2],
+        ["искажение", "без отнесения", "формула"],
+        "неоднозначно",
+    )
     part["formula"] = [
         kmd.formula(CLASSES[k], i) if k >= 0 else None for k, i in zip(number, index)
     ]
+    assigned = {c: (set(np.asarray(v[0]).tolist()),) for c, v in assigned.items()}
+    open_ = stage > 2
+    found = options(np.where(open_, x, 1.0), assigned)
+    part["n_options"] = [len(v) for v in found]
     part["variants"] = [
-        "; ".join(f"{kmd.formula(c, i)} (z={c[1]})" for _, c, i in sorted(v)[:4])
-        for v in variants
+        "; ".join(
+            f"{kmd.formula(c, i)} (z={c[1]})"
+            for _, c, i in v
+            if (c, i) != (CLASSES[k], own)
+        )
+        for v, k, own in zip(found, number, index)
     ]
+    chance = [bool(v) for v in options(kmd.jitter(x[~lobe], rng), assigned)]
+    part.attrs["chance"] = np.mean(chance)
+    print(f"  кандидат у случайной массы: {np.mean(chance):.1%}")
     return part
 
 
@@ -353,18 +408,26 @@ def blind(t, share=0.2, top=6.0, runs=2):
         u.loc[hide, "kmd_z"] = 0
         u.loc[hide, "x"] *= 1 + rng.normal(0, 0.25, hide.sum()) * 1e-6
         got = ladder(u, seed=50 + run)
-        for r, f, z, s, lobe in got[["formula", "z", "stage", "lobe"]].itertuples():
+        cols = ["formula", "z", "stage", "lobe", "variants"]
+        for r, f, z, s, lobe, more in got[cols].itertuples():
             if r in truth:
-                n = count.setdefault("лепесток" if lobe else int(s), [0, 0])
+                n = count.setdefault("искажение" if lobe else int(s), [0, 0, 0])
                 n[0] += 1
                 atoms = {
                     e: int(k or 1) for e, k in kmd.ATOM.findall(f if s >= 0 else "")
                 }
                 ok = (Counter(atoms), z) == truth[r]
                 n[1] += ok
+                listed = [v.rsplit(" (z=", 1) for v in more.split("; ") if v]
+                n[2] += ok or any(
+                    int(c[:-1]) == truth[r][1]
+                    and Counter({e: int(k or 1) for e, k in kmd.ATOM.findall(g)})
+                    == truth[r][0]
+                    for g, c in listed
+                )
                 if not ok:
                     wrong[int(s), truth[r][1], z] += 1
-    print("  слепая {ступень: [всего, верно]}", count)
+    print("  слепая {ступень: [всего, верно, есть в списке]}", count)
     print("  ошибки (ступень, z верный, z названный)", wrong.most_common(8))
     return count
 
@@ -377,18 +440,14 @@ def main():
     a = p.parse_args()
     t = pd.read_csv(a.source).sort_values("x").reset_index(drop=True)
     print(a.source, flush=True)
-    part = late_lobes(t, ladder(t))
+    part = ladder(t)
     part.to_csv(a.out, index=False)
     peaks = t["iso_satellite_of"].isna()
-    rest = part[~part["stage"].between(0, 3) & ~part["lobe"]]
-    lobes = part["lobe"].sum()
     print(part.groupby(["stage", "cls", "z"]).size().to_string())
     for limit in (0, 3, 3.5, 5):
         total = (peaks & (t["snr"] > limit)).sum()
-        total -= (part["lobe"] & (part["snr"] > limit)).sum()
-        left = (rest["snr"] > limit).sum()
-        print(f"  S/N>{limit}: без формулы {left} из {total} ({left / total:.1%})")
-    print(f"  лепестков исключено {lobes}")
+        named = part.loc[part["snr"] > limit, "status"].value_counts().to_dict()
+        print(f"  S/N>{limit}: всего {total}, в остатке {named}")
     if a.blind:
         blind(t)
 

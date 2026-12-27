@@ -31,16 +31,26 @@ def test_network_sees_ch2_neighbours():
     assert n[0] == 2 and both[0] == 1
 
 
-def test_lobe_zone_scales_with_mass():
-    k = (600 / 400) ** 1.5 * 1e-3
-    t = pd.DataFrame(
-        {
-            "x": [600.0, 600 + 1.8 * k, 600 + 4 * k],
-            "intensity": [100.0, 2.0, 2.0],
-            "snr": [100.0, 2.0, 2.0],
-        }
-    )
-    assert rl.near_strong(t, t.iloc[1:], rl.LOBE).tolist() == [True, False]
+def wings(shift, n=200):
+    base = 200 + np.arange(n) * 2.0
+    k = (base / 400) ** 1.5 * 1e-3
+    t = pd.DataFrame({"x": np.r_[base, base + shift * k]})
+    t["intensity"] = t["snr"] = np.repeat([100.0, 2.0], n)
+    return t.sort_values("x"), t.iloc[n:]
+
+
+def test_wing_excess_is_found():
+    assert (rl.wing_probability(*wings(1.8)) > 0.9).all()
+
+
+def test_constant_mass_offset_is_chemistry():
+    k = ((200 + np.arange(200) * 2.0) / 400) ** 1.5
+    assert (rl.wing_probability(*wings(1.7 / k)) == 0).all()
+
+
+def test_uniform_neighbours_are_not_wings():
+    shift = np.random.default_rng(0).uniform(-9, 9, 200)
+    assert (rl.wing_probability(*wings(shift)) >= 0.5).mean() < 0.1
 
 
 def test_triple_seed_finds_only_real_triples():
@@ -62,12 +72,11 @@ def test_sodium_chloride_formula():
     assert rl.kmd.formula(("ClNa", 1), index[j]) == "C21H26O12ClNa"
 
 
-def test_late_lobes_keep_named_peaks():
-    base = 300 + np.arange(40) * 2.0
-    k = (base / 400) ** 1.5 * 1e-3
-    x = np.r_[base, base + 1.8 * k]
-    t = pd.DataFrame({"x": x, "intensity": np.repeat([20.0, 2.0], 40)})
-    t["snr"] = t["intensity"]
-    part = t.iloc[40:].assign(stage=[1] * 5 + [4] * 35, lobe=False)
-    out = rl.late_lobes(t.sort_values("x"), part)
-    assert out["lobe"].tolist() == [False] * 5 + [True] * 35
+def test_options_skip_taken_and_sort_by_error():
+    index, mz = rl.allowed(("", 1))
+    x = np.array([mz[5000], 1.0])
+    near, none = rl.options(x, {})
+    assert near[0][1:] == (("", 1), int(index[5000])) and none == []
+    assert [v[0] for v in near] == sorted(v[0] for v in near)
+    left = rl.options(x, {("", 1): ({int(index[5000])},)})[0]
+    assert near[0] not in left
