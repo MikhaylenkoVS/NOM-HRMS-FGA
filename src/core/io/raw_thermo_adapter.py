@@ -12,12 +12,18 @@ Requirements (Windows only):
 
 from __future__ import annotations
 
+import logging
 import os
 import sys
+from dataclasses import asdict
 from typing import Callable
 
 import numpy as np
 import pandas as pd
+
+from src.core.io.scan_check import check_scans
+
+logger = logging.getLogger(__name__)
 
 # ── Lazy state ───────────────────────────────────────────────────────────────
 
@@ -212,11 +218,16 @@ def average_raw_to_df(
     rt_min: float,
     rt_max: float,
     progress_callback: Callable[[str], None] | None = None,
+    check: bool = True,
 ) -> pd.DataFrame:
     """Average a ThermoRAW file over [rt_min, rt_max] → DataFrame.
 
     Columns: :data:`PEAK_COLUMNS`. For profile-only data the instrument
     columns are ``NaN`` (Thermo stores them only in the centroid stream).
+
+    With ``check`` every scan is verified by
+    :func:`src.core.io.scan_check.check_scans` first; the verdicts are kept in
+    ``DataFrame.attrs["scan_check"]``.
     """
     if not is_available():
         raise RuntimeError(f"RawFileReader not available: {_RAW_ERROR}")
@@ -231,9 +242,7 @@ def average_raw_to_df(
     clr.AddReference("ThermoFisher.CommonCore.BackgroundSubtraction")
     clr.AddReference("ThermoFisher.CommonCore.MassPrecisionEstimator")
 
-    from ThermoFisher.CommonCore.Data import ToleranceUnits, Extensions
     from ThermoFisher.CommonCore.Data.Business import Device
-    from ThermoFisher.CommonCore.Data.Interfaces import IScanFilter
     from ThermoFisher.CommonCore.RawFileReader import RawFileReaderAdapter
 
     _log(progress_callback, "Connecting to RawFileReader …")
@@ -263,22 +272,11 @@ def average_raw_to_df(
                 f"File RT range: [{raw_file.RunHeaderEx.StartTime:.4f}, {raw_file.RunHeaderEx.EndTime:.4f}]"
             )
 
-        # Average using the built-in method
-        options = Extensions.DefaultMassOptions(raw_file)
-        options.ToleranceUnits = ToleranceUnits.ppm
-        options.Tolerance = 5.0
-
-        scan_filter = IScanFilter(raw_file.GetFilterForScanNumber(start_scan))
-
         _log(progress_callback, f"Averaging {end_scan - start_scan + 1} scans …")
-
-        avg_scan = Extensions.AverageScansInScanRange(
-            raw_file, start_scan, end_scan, scan_filter, options
+        table = _average_scan_range(
+            raw_file, start_scan, end_scan, progress_callback, check
         )
-
-        table = averaged_scan_to_df(avg_scan)
-        kind = "centroid" if avg_scan.HasCentroidStream else "segmented"
-        _log(progress_callback, f"Averaged {kind} spectrum: {len(table)} peaks")
+        _log(progress_callback, f"Averaged spectrum: {len(table)} peaks")
     finally:
         raw_file.Dispose()
 
@@ -289,6 +287,7 @@ def average_raw_segments(
     raw_path: str,
     segments: list[tuple[float, float]],
     progress_callback: Callable[[str], None] | None = None,
+    check: bool = True,
 ) -> list[pd.DataFrame]:
     """Average a ThermoRAW file inside each RT segment.
 
@@ -337,14 +336,23 @@ def average_raw_segments(
             if start_scan > end_scan:
                 results.append(empty_peak_table())
                 continue
-            results.append(_average_scan_range(raw_file, start_scan, end_scan))
+            results.append(
+                _average_scan_range(
+                    raw_file, start_scan, end_scan, progress_callback, check
+                )
+            )
         return results
     finally:
         raw_file.Dispose()
 
 
-def _average_scan_range(raw_file, start_scan: int, end_scan: int) -> pd.DataFrame:
-    """Average scans ``[start_scan, end_scan]`` with Thermo's 5 ppm method."""
+def _average_scan_range(
+    raw_file, start_scan: int, end_scan: int, progress_callback=None, check: bool = True
+) -> pd.DataFrame:
+    """Average scans ``[start_scan, end_scan]`` with Thermo's 5 ppm method.
+
+    If the check finds nothing, this is exactly ``AverageScansInScanRange``.
+    """
     from ThermoFisher.CommonCore.Data import ToleranceUnits, Extensions
     from ThermoFisher.CommonCore.Data.Interfaces import IScanFilter
 
@@ -353,11 +361,108 @@ def _average_scan_range(raw_file, start_scan: int, end_scan: int) -> pd.DataFram
     options.Tolerance = 5.0
 
     scan_filter = IScanFilter(raw_file.GetFilterForScanNumber(start_scan))
-    avg_scan = Extensions.AverageScansInScanRange(
-        raw_file, start_scan, end_scan, scan_filter, options
+    verdicts = (
+        _check_scan_range(raw_file, start_scan, end_scan, scan_filter) if check else []
     )
+    kept = {v.scan: v.factor for v in verdicts if v.action != "drop"}
+    changed = [v for v in verdicts if v.action != "keep"]
+    for verdict in changed:
+        logger.warning("%s", verdict)
+        _log(progress_callback, str(verdict))
 
-    return averaged_scan_to_df(avg_scan)
+    if changed and kept:
+        avg_scan = _average_aligned(raw_file, kept, options)
+    else:
+        avg_scan = Extensions.AverageScansInScanRange(
+            raw_file, start_scan, end_scan, scan_filter, options
+        )
+    table = averaged_scan_to_df(avg_scan)
+    table.attrs["scan_check"] = [asdict(v) for v in verdicts]
+    return table
+
+
+def _check_scan_range(raw_file, start_scan: int, end_scan: int, scan_filter):
+    """Measure every scan of the range that passes *scan_filter*."""
+    numbers = [
+        int(n)
+        for n in raw_file.GetFilteredScanEnumerator(scan_filter)
+        if start_scan <= n <= end_scan
+    ]
+    peaks, tic = [], []
+    for number in numbers:
+        stream = raw_file.GetCentroidStream(number, False)
+        mass = _to_array(stream.Masses if stream is not None else None)
+        if mass.size:
+            peaks.append(
+                np.array(
+                    [mass, _to_array(stream.Intensities), _to_array(stream.Noises)]
+                )
+            )
+        else:
+            peaks.append(np.empty((3, 0)))
+        tic.append(float(raw_file.GetScanStatsForScanNumber(number).TIC))
+    return check_scans(numbers, peaks, tic)
+
+
+_READER_CLASS = None
+
+
+def _reader_class():
+    """Python class for Thermo's ``IScanCreator`` (defined once per process)."""
+    global _READER_CLASS
+    if _READER_CLASS is not None:
+        return _READER_CLASS
+
+    from System import Array, Double
+    from ThermoFisher.CommonCore.Data.Interfaces import IScanCreator
+
+    def scaled(values, factor):
+        return Array[Double]((_to_array(values) * factor).tolist())
+
+    class AlignedScanReader(IScanCreator):
+        """Hands scans to Thermo's averager with corrected masses."""
+
+        __namespace__ = "NomHrmsFga"
+
+        def __init__(self, raw_file, factors):
+            self.raw_file = raw_file
+            self.factors = factors
+            self.numbers = []
+
+        def Initialize(self, scan_numbers, cache_limit):
+            self.numbers = [int(n) for n in scan_numbers]
+
+        def CreateSegmentedScan(self, index):
+            number = self.numbers[index]
+            stats = self.raw_file.GetScanStatsForScanNumber(number)
+            scan = self.raw_file.GetSegmentedScanFromScanNumber(number, stats)
+            if self.factors[number] != 1.0:
+                scan.Positions = scaled(scan.Positions, self.factors[number])
+            return scan
+
+        def CreateCentroidStream(self, index):
+            number = self.numbers[index]
+            stream = self.raw_file.GetCentroidStream(number, False)
+            if self.factors[number] != 1.0:
+                stream.Masses = scaled(stream.Masses, self.factors[number])
+            return stream
+
+    _READER_CLASS = AlignedScanReader
+    return _READER_CLASS
+
+
+def _average_aligned(raw_file, factors: dict[int, float], options):
+    """Average the scans in *factors*, multiplying their masses first."""
+    from System import Int32
+    from System.Collections.Generic import List
+    from ThermoFisher.CommonCore.Data.Business import ScanAveragerFactory
+
+    numbers = List[Int32]()
+    for number in sorted(factors):
+        numbers.Add(number)
+    averager = ScanAveragerFactory.GetScanAverager(raw_file)
+    averager.ScanReader = _reader_class()(raw_file, factors)
+    return averager.AverageScans(numbers, options, False)
 
 
 # ── Helpers ────────────────────────────────────────────────────────────────────
