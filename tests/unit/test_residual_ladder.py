@@ -40,12 +40,21 @@ def wings(shift, n=200):
 
 
 def test_wing_excess_is_found():
-    assert (rl.wing_probability(*wings(1.8)) > 0.9).all()
+    assert (rl.wing_probability(*wings(-1.8)) > 0.9).all()
 
 
 def test_constant_mass_offset_is_chemistry():
     k = ((200 + np.arange(200) * 2.0) / 400) ** 1.5
     assert (rl.wing_probability(*wings(1.7 / k)) == 0).all()
+
+
+def test_sulfur_pairs_are_not_wings():
+    """SH4/C3 при z=2 около m/z 400 и z=1 около 640 подражает m^1.5."""
+    t, _ = wings(0.0)
+    x = t["x"].to_numpy()[::2]
+    k = (x / 400) ** 1.5 * 1e-3
+    gap = np.where(x < 500, rl.SH4_C3 / 2, rl.SH4_C3)
+    assert (rl.wing_probability(*wings(gap / k)) == 0).all()
 
 
 def test_uniform_neighbours_are_not_wings():

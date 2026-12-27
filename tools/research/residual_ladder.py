@@ -35,6 +35,8 @@ CLASSES = [
 TOL, DECOYS = 0.9, 6
 STAGES = ((1, 0.05, 0.7, 5), (2, 0.10, 0.7, 4), (3, 0.20, -1.0, 1), (4, 2.0, -1.0, 1))
 WING, WING_STEP = 3.6, 0.4
+# масса SH4 - C3, Да; допуск разности двух масс, ppm
+SH4_C3, SULFUR_PPM = 0.0033708, 0.9
 ROW, CLS, IDX, PPM = range(4)
 
 
@@ -192,14 +194,20 @@ def q_values(top, decoy):
 
 
 def wing_pairs(t, part):
-    """Слабый пик и сильный сосед (S/N > 15, сильнее втрое) до 9 единиц."""
+    """Слабый пик и сильный сосед (S/N > 15, сильнее втрое) до 9 единиц.
+
+    Пара «CHO — CHOS» с заменой C3 на SH4 пропускается: при z=2 (1.69 мДа,
+    m/z около 400) и z=1 (3.37 мДа, около 640) она случайно ложится на m^1.5.
+    """
     x, y, snr = (t[c].to_numpy() for c in ("x", "intensity", "snr"))
     out = []
     for row, (a, b, s) in enumerate(zip(part["x"], part["intensity"], part["snr"])):
         k = (a / 400) ** 1.5 * 1e-3
         lo, hi = np.searchsorted(x, [a - 9 * k, a + 9 * k])
         for j in lo + np.flatnonzero((y[lo:hi] > 3 * b) & (snr[lo:hi] > 15)):
-            out.append((row, (a - x[j]) / k, snr[j], s))
+            gap = a - x[j]
+            if min(abs(gap - SH4_C3 / z) for z in (1, 2, 3)) > SULFUR_PPM * a * 1e-6:
+                out.append((row, gap / k, snr[j], s))
     return np.array(out).reshape(-1, 4)
 
 
