@@ -20,10 +20,9 @@ import pandas as pd
 from docx import Document
 
 from src.core.spectrum import load_spectrum
+from _paths import user_file
 
-DOCX = Path(
-    "C:/Users/mvs/Work/Лаборатория/Аналитика/Тарабрин аналитика альфа-версия.docx"
-)
+DOCX = user_file("NOM_MANUAL_DOCX")
 SETS = {
     "Fulvagra F14": {
         "src": "data/real_sets/Fulvagra F14/Fulvagra_prep HPLC_Fr14_ESI_1e6_480k_128_m-s_averaged.json",

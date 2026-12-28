@@ -27,6 +27,7 @@ from src.core.spectrum import assign_formulas, denoise, find_series
 from src.core.spectrum._formula_source import open_formula_db
 from src.core.spectrum._load import load_spectrum
 from src.core.spectrum._overlap import subtract_matching_peaks
+from _paths import diag_path
 
 REAL = {
     "Fulvagra F16": (
@@ -80,7 +81,7 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--dataset", default="Fulvagra F16")
     ap.add_argument("--variant", default="chorsphal")
-    ap.add_argument("--json", default="D:/Temp/User/grid_f16.json")
+    ap.add_argument("--json", default=diag_path("grid_f16.json"))
     ap.add_argument(
         "--profile",
         action="store_true",

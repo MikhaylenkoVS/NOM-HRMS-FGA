@@ -11,7 +11,14 @@ from typing import Optional
 from src.configs import PIPELINE
 from ._cache import _result_cache
 from ._calibration import calibrate_triple, offset_warning
-from ._helpers import _debug, _ion_mode_from_sign, _make_sub_progress
+from ._helpers import (
+    _debug,
+    _ion_mode_from_sign,
+    _make_sub_progress,
+    format_checks,
+    raw_for,
+    raw_shift,
+)
 from ._stats import PipelineStats, PipelineRunResult
 from ._test import _run_test_mode
 from ._stages import _load_triple, _denoise_triple, _find_series_stage
@@ -172,7 +179,7 @@ def run_pipeline(
         "profile_max_jump", 10.0
     ),
     profile_max_corr: float | None = PIPELINE.run_pipeline_defaults.get(
-        "profile_max_corr", 0.5
+        "profile_max_corr"
     ),
     # Пользовательский фильтр X/C = (F+Cl+Br+I)/C. None — фильтр выключен
     # (по умолчанию); значение задаётся в GUI/CLI.
@@ -462,14 +469,13 @@ def run_pipeline(
         )
 
     ion_mode = _ion_mode_from_sign(sign)
-    loaded = src
+    loaded_dmet, loaded_dacet = dmet, dacet
     if calibrate_masses:
         src, dmet, dacet, notes = calibrate_triple(src, dmet, dacet, ion_mode)
     else:
         warning = offset_warning(src, ion_mode, rel_error)
         notes = [warning] if warning else []
-    # Перекрытия по RAW ищутся на исходной шкале масс.
-    recalibrated = src is not loaded
+    calibrated_dmet, calibrated_dacet = dmet, dacet
     for note in notes:
         print(f"  {note}")
     messages.extend(notes)
@@ -663,7 +669,8 @@ def run_pipeline(
         67,
         messages,
         progress_callback,
-        raw_path=None if recalibrated else (raw_dmet_path or dmet_path),
+        raw_path=raw_for(raw_dmet_path, dmet_path),
+        raw_shift=raw_shift(loaded_dmet, calibrated_dmet),
         confirmation_mode=confirmation_mode,
         snr_min=snr_min,
         noise_source=noise_source,
@@ -703,7 +710,8 @@ def run_pipeline(
         82,
         messages,
         progress_callback,
-        raw_path=None if recalibrated else (raw_dacet_path or dacet_path),
+        raw_path=raw_for(raw_dacet_path, dacet_path),
+        raw_shift=raw_shift(loaded_dacet, calibrated_dacet),
         confirmation_mode=confirmation_mode,
         snr_min=snr_min,
         noise_source=noise_source,
@@ -719,6 +727,8 @@ def run_pipeline(
     result = pd.DataFrame()
     try:
         result = build_result_table(src, df_dmet, df_dacet)
+        for name, frame in (("N_COOH", df_dmet), ("N_OH", df_dacet)):
+            result[f"{name}_checks"] = format_checks(frame.attrs.get("checks"))
         stats.result_rows = len(result)
         if not result.empty:
             if "N_COOH" in result.columns:

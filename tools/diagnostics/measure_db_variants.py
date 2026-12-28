@@ -14,7 +14,7 @@
 
 Запуск из корня проекта:
   python tools/diagnostics/measure_db_variants.py --datasets all \
-      --variants chnosp chorsphal --json D:/Temp/User/measure_all.json
+      --variants chnosp chorsphal --json measure_all.json
 """
 
 from __future__ import annotations

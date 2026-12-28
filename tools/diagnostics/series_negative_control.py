@@ -12,7 +12,7 @@
 
 Запуск:
   python tools/diagnostics/series_negative_control.py \
-      --dataset "Fulvagra F16" --json D:/Temp/User/neg_control_f16.json
+      --dataset "Fulvagra F16" --json neg_control_f16.json
 """
 
 from __future__ import annotations
@@ -24,6 +24,7 @@ import time
 from pathlib import Path
 
 from subtract_source_effect import REAL_SETS, _hist, _resolve  # type: ignore
+from _paths import diag_path
 
 MODES = {
     "real": (0.0, 0.0),
@@ -98,7 +99,7 @@ def main() -> None:
     ap.add_argument("--dataset", default="Fulvagra F16")
     ap.add_argument("--variant", default="chorsphal")
     ap.add_argument("--modes", nargs="*", default=list(MODES))
-    ap.add_argument("--json", default="D:/Temp/User/neg_control_f16.json")
+    ap.add_argument("--json", default=diag_path("neg_control_f16.json"))
     a = ap.parse_args()
 
     s, m, d = REAL_SETS[a.dataset]

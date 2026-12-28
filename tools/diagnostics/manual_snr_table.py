@@ -32,10 +32,9 @@ from src.core.spectrum._local_noise import local_noise_mad_sorted
 from src.core.spectrum._series import _theor_ion_mass_cached
 from src.core.pipeline._helpers import _ion_mode_from_sign
 from src.configs import PIPELINE
+from _paths import user_file
 
-DOCX = Path(
-    "C:/Users/mvs/Work/Лаборатория/Аналитика/Тарабрин аналитика альфа-версия.docx"
-)
+DOCX = user_file("NOM_MANUAL_DOCX")
 SETS = {
     "Fulvagra F14": {
         "src": "data/real_sets/Fulvagra F14/Fulvagra_prep HPLC_Fr14_ESI_1e6_480k_128_m-s_averaged.json",

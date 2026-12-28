@@ -5,7 +5,7 @@
 применяются как пост-обработка к тем же сериям — без повторного поиска.
 
 Запуск:
-  python tools/diagnostics/ablation_f16.py --json D:/Temp/User/ablation_f16.json
+  python tools/diagnostics/ablation_f16.py --json ablation_f16.json
 """
 
 from __future__ import annotations
@@ -32,6 +32,7 @@ from src.core.spectrum._validate import (
     attach_formula_check,
 )
 from validation_experimental import attach_last_steps
+from _paths import diag_path
 
 REAL = {
     "Fulvagra F16": (
@@ -70,7 +71,7 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--dataset", default="Fulvagra F16")
     ap.add_argument("--variant", default="chorsphal")
-    ap.add_argument("--json", default="D:/Temp/User/ablation_f16.json")
+    ap.add_argument("--json", default=diag_path("ablation_f16.json"))
     a = ap.parse_args()
 
     s, m, d = REAL[a.dataset]

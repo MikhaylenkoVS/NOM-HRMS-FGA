@@ -195,7 +195,10 @@ def _build_parser() -> argparse.ArgumentParser:
         "--profile-max-corr",
         type=float,
         default=None,
-        help="максимальная корреляция «номер ступени — интенсивность»",
+        help=(
+            "максимальная корреляция «номер ступени — интенсивность» "
+            "(по умолчанию не проверяется)"
+        ),
     )
     p.add_argument(
         "--series-anchor",
@@ -501,22 +504,6 @@ def main(argv=None) -> int:
             kwargs["brutto_dict"] = _parse_element_ranges(args.element_ranges)
         except ValueError as e:
             print(f"Ошибка: неверный --element-ranges: {e}", file=sys.stderr)
-            return 1
-
-    if args.segment_width is not None:
-        single = (
-            "series_engine",
-            "noise_source",
-            "instrument_profile",
-            "calibrate_masses",
-            "formula_selection",
-        )
-        if any(key in kwargs for key in single):
-            print(
-                "Ошибка: --series-engine, --noise-source, --instrument-profile и "
-                "--calibrate-masses не поддерживаются вместе с --segment-width",
-                file=sys.stderr,
-            )
             return 1
 
     # ── 2. Запуск пайплайна (прогресс → stderr) ────────────────────────────────

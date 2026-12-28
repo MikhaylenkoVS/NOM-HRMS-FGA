@@ -12,6 +12,23 @@ from src.core.domain.molecule import parse_formula
 from src.core.series_ilp import InstrumentProfile, SeriesParams, decode_series
 from src.core.spectrum._chem import exact_mass_from_counts
 from src.core.spectrum._generate import _neutral_to_ion_mass
+from src.core.spectrum._shape import shape_check
+
+#: Относительная погрешность вклада H/D в пик.
+HD_SPREAD = 0.3
+
+
+def _shapes(links: pd.DataFrame, exp: str, n: int) -> list[str]:
+    """Форма распределения серии после вычитания H/D (с его погрешностью)."""
+    steps: dict = {}
+    for row in links[links["exp"] == exp].itertuples():
+        hd = row.intensity * row.hd_part
+        noise = row.intensity / row.snr
+        if row.net_intensity > 0:
+            error = np.hypot(noise, HD_SPREAD * hd) / row.net_intensity
+            steps.setdefault(row.root, {})[row.k] = (row.net_intensity, error)
+    return [shape_check(steps.get(r, {}))["status"] for r in range(n)]
+
 
 GROUPS = {"A": "N_COOH", "B": "N_OH"}
 
@@ -74,10 +91,15 @@ def add_series_ilp(result, dmet, dacet, ion_mode, profile_path=None):
                 seen = out["brutto"].map(table[f"evidence_{exp}"])
                 values = values.where(seen.eq(True), np.nan)
             out[f"ILP_{name}{suffix}"] = values
+        shapes = pd.Series(
+            _shapes(decoded.links, exp, len(roots)), index=roots["brutto"]
+        )
+        out[f"ILP_{name}_shape"] = out["brutto"].map(shapes)
     stats = decoded.stats
     messages.append(
         f"ILP: корней {len(roots)}, компонент {stats['components']}, "
         f"без доказанного оптимума {stats['unproven']}, "
+        f"границ снижено из-за спора за пик {stats['bounds_lowered']}, "
         f"расхождений с независимым расчётом {stats['mismatch']}, "
         f"решатель {stats['solver']}, {stats['seconds']} с"
     )

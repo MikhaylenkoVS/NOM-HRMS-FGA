@@ -54,6 +54,32 @@ def _within_oxygen(sure, features, support, oxygen) -> dict:
     return sure
 
 
+#: Награда за доказанную ступень: заведомо больше суммы обычных весов серии.
+PROVEN_BONUS = 200.0
+
+
+def _keep_proven(problems, sure, q_of) -> list:
+    """Те же задачи, где оптимум обязан сохранить доказанные ступени.
+
+    Награда вместо жёсткого условия: если две серии доказаны одним и тем же
+    пиком, задача остаётся разрешимой и пик достаётся более доказанной.
+    """
+    out = []
+    for problem in problems:
+        chains = {}
+        for (root, exp), chain in problem.chains.items():
+            bias = list(chain.bias)
+            for k in range(1, sure.get((root, exp), 0) + 1):
+                bias[k - 1] += PROVEN_BONUS + 10.0 * q_of[(root, exp, k)]
+            chains[(root, exp)] = replace(chain, bias=bias)
+        out.append(replace(problem, chains=chains))
+    return out
+
+
+def _likely_at_least(prob, least: int) -> int:
+    return least + int(np.argmax(np.asarray(prob)[least:]))
+
+
 def _solve_map(problems, stats, time_limit):
     lengths, links = {}, []
     use_ilp = ilp.is_available()
@@ -139,7 +165,7 @@ def decode_series(
         ``Lmin_e``/``Lmax_e`` — границы по двум моделям (с обменом и без),
         ``P_e`` — вероятность ``L_e``, ``P1_e`` — вероятность хотя бы одной
         группы, ``E_e`` — средняя длина, ``M_e``/``PM_e`` — самая вероятная
-        длина и её вероятность. ``N95_e`` — наибольшая ступень, доказанная
+        длина и её вероятность; ни одна из длин не меньше ``N95_e``. ``N95_e`` — наибольшая ступень, доказанная
         собственным сигналом (:mod:`~src.core.series_ilp.support`): только
         «групп не меньше ``N95_e``» считается установленным. ``Q_e`` —
         доказанность этой ступени. ``Nmodel_e`` — наибольшее ``k`` с
@@ -165,27 +191,35 @@ def decode_series(
     stats["components"] = len(problems)
     stats["max_roots"] = max((len(p.roots) for p in problems), default=0)
     post, stats["log_z"] = _posteriors(problems, stats)
-    lengths, links, solved = _solve_map(problems, stats, time_limit)
+    features = step_features(peaks, mz, post, params)
+    support = step_support(features)
+    sure = _within_oxygen(certified(features, support), features, support, oxygen)
+    q_of = dict(zip(zip(features.root_id, features.exp, features.k), support))
+    # Корень без пика в исходном спектре сам требует доказательства: награды нет.
+    held = {k: n for k, n in sure.items() if virtual is None or not virtual[k[0]]}
+    lengths, links, solved = _solve_map(
+        _keep_proven(problems, held, q_of), stats, time_limit
+    )
     if not solved:
         logger.warning(
             "highspy не установлен: длина взята как самая вероятная, "
             "целочисленный оптимум не вычислен"
         )
-        lengths = {key: int(np.argmax(p)) for key, p in post.items()}
-    features = step_features(peaks, mz, post, params)
-    support = step_support(features)
-    sure = _within_oxygen(certified(features, support), features, support, oxygen)
-    q_of = dict(zip(zip(features.root_id, features.exp, features.k), support))
+        lengths = {k: _likely_at_least(p, held.get(k, 0)) for k, p in post.items()}
     stats["solver"] = "highs" if solved else "marginal"
     if params.use_hd:
         other_stats = dict(stats)
         plain = build_problems(
             peaks, mz, oxygen, replace(params, use_hd=False), virtual, bias
         )
-        other, _, _ = _solve_map(plain, other_stats, time_limit)
+        other, _, _ = _solve_map(
+            _keep_proven(plain, held, q_of), other_stats, time_limit
+        )
         if not solved:
             marginals, _ = _posteriors(plain, other_stats)
-            other = {key: int(np.argmax(p)) for key, p in marginals.items()}
+            other = {
+                k: _likely_at_least(p, held.get(k, 0)) for k, p in marginals.items()
+            }
         stats["mismatch"] = other_stats["mismatch"]
         stats["unproven"] = (
             stats["components"] + len(plain) - other_stats["proven"] if solved else None
@@ -193,6 +227,12 @@ def decode_series(
     else:
         other = lengths
         stats["unproven"] = stats["components"] - stats["proven"] if solved else None
+
+    # Две серии, доказанные одним пиком, вместе невозможны: граница снижается.
+    stats["bounds_lowered"] = 0
+    for key, bound in list(sure.items()):
+        sure[key] = min(bound, lengths.get(key, 0), other.get(key, 0))
+        stats["bounds_lowered"] += sure[key] < bound
 
     table = pd.DataFrame(index=np.arange(len(roots)))
     for e in "AB":
@@ -209,7 +249,8 @@ def decode_series(
                 p = post[key]
                 p_best[r], p_any[r] = p[best[r]], 1 - p[0]
                 mean[r] = float(p @ np.arange(len(p)))
-                likely[r], p_likely[r] = int(np.argmax(p)), float(p.max())
+                likely[r] = _likely_at_least(p, sure.get(key, 0))
+                p_likely[r] = float(p[likely[r]])
                 model_bound[r] = lower_bound(p)
             proven[r] = sure.get(key, 0)
             if proven[r]:
@@ -240,11 +281,13 @@ def decode_series(
                 mz=q.mz_raw[p],
                 ppm=(q.mz[p] - x) / x * 1e6,
                 intensity=q.intensity[p],
+                snr=q.snr[p],
                 hd_part=float(min(1.0, exchange / q.intensity[p])),
                 net_intensity=float(max(0.0, q.intensity[p] - exchange)),
             )
         )
-    columns = ["root", "exp", "k", "mz", "ppm", "intensity", "hd_part", "net_intensity"]
+    columns = ["root", "exp", "k", "mz", "ppm", "intensity", "snr"]
+    columns += ["hd_part", "net_intensity"]
     stats["calibration"] = info
     stats["seconds"] = round(time.perf_counter() - started, 2)
     return DecodeResult(table, pd.DataFrame(rows, columns=columns), stats)

@@ -9,13 +9,14 @@ import numpy as np
 import pandas as pd
 
 from reliability_policy_f16 import build_anchors
+from _paths import diag_path
 
 
 def main() -> None:
-    cache = pd.read_pickle("D:/Temp/User/nom_restrict_cache/restricted.pkl")
+    cache = pd.read_pickle(diag_path("nom_restrict_cache/restricted.pkl"))
     src = cache["src"]
     anchors = build_anchors(src)
-    pos = pd.read_pickle("D:/Temp/User/reliability_policy_v2_positions.pkl")
+    pos = pd.read_pickle(diag_path("reliability_policy_v2_positions.pkl"))
 
     assigned = src.table[src.table["assign"].astype(bool)].copy()
     formulas_all = set(assigned["brutto"].astype(str))
@@ -122,7 +123,7 @@ def main() -> None:
                 }
                 | {">=8": int((tail_counts >= 8).sum())},
             }
-    Path("D:/Temp/User/ambiguous_stats_f16.json").write_text(
+    Path(diag_path("ambiguous_stats_f16.json")).write_text(
         json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8"
     )
     print(json.dumps(report, ensure_ascii=False, indent=2))

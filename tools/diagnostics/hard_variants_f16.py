@@ -14,15 +14,16 @@ from src.configs import CHEM, PIPELINE
 from src.core.spectrum import Spectrum, find_series
 from src.core.spectrum._decoy import DECOY_SEED, decoy_shifts
 from src.core.spectrum._validate import attach_fdr
+from _paths import diag_path
 
 H = 0.00030
 TAG = "00030"
 
 
 def main() -> None:
-    cache = pd.read_pickle("D:/Temp/User/nom_restrict_cache/restricted.pkl")
+    cache = pd.read_pickle(diag_path("nom_restrict_cache/restricted.pkl"))
     src, dmet, dacet = cache["src"], cache["dmet"], cache["dacet"]
-    pos = pd.read_pickle("D:/Temp/User/restricted_profile_positions.pkl")
+    pos = pd.read_pickle(diag_path("restricted_profile_positions.pkl"))
     src_tab = src.table
     sm = np.sort(src_tab.loc[src_tab["assign"].astype(bool), "mass"].to_numpy(float))
 
@@ -99,7 +100,7 @@ def main() -> None:
                 ),
             }
             print(deriv, name, out[deriv][name], flush=True)
-    Path("D:/Temp/User/hard_variants_f16.json").write_text(
+    Path(diag_path("hard_variants_f16.json")).write_text(
         json.dumps(out, ensure_ascii=False, indent=2), encoding="utf-8"
     )
 

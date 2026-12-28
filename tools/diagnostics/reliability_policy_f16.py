@@ -35,6 +35,7 @@ from src.core.pipeline._helpers import _ion_mode_from_sign
 from src.core.spectrum._series import _theor_ion_mass_cached
 
 from profile_resolve import profile_peaks
+from _paths import diag_path
 
 WINDOWS = (
     0.00010,
@@ -148,7 +149,7 @@ def classify(anchors, spec, profiles, delta, deriv, src_all):
 
 def main() -> None:
     t0 = time.perf_counter()
-    cache = pd.read_pickle("D:/Temp/User/nom_restrict_cache/restricted.pkl")
+    cache = pd.read_pickle(diag_path("nom_restrict_cache/restricted.pkl"))
     src, dmet, dacet = cache["src"], cache["dmet"], cache["dacet"]
     anchors = build_anchors(src)
     src_all = np.sort(src.table["mass"].to_numpy(float))
@@ -222,10 +223,10 @@ def main() -> None:
                 }
             )
     report["seconds"] = round(time.perf_counter() - t0, 1)
-    Path("D:/Temp/User/reliability_policy_v2_f16.json").write_text(
+    Path(diag_path("reliability_policy_v2_f16.json")).write_text(
         json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8"
     )
-    pos.to_pickle("D:/Temp/User/reliability_policy_v2_positions.pkl")
+    pos.to_pickle(diag_path("reliability_policy_v2_positions.pkl"))
     for r in report["by_h"]:
         print(r)
     print("seconds", report["seconds"])

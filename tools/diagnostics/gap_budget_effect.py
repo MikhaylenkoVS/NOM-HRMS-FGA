@@ -12,7 +12,7 @@
 
 Запуск:
   python tools/diagnostics/gap_budget_effect.py --dataset "Fulvagra F16" \
-      --variant chorsphal --json D:/Temp/User/gap_effect_f16.json
+      --variant chorsphal --json gap_effect_f16.json
 """
 
 from __future__ import annotations

@@ -8,6 +8,8 @@ from __future__ import annotations
 import struct
 from typing import Final
 
+import numpy as np
+
 # ── Integer mass scale ──────────────────────────────────────────────────────
 MASS_SCALE: Final[int] = 100_000_000_000
 BIN_WIDTH_U: Final[int] = 10_000_000_000
@@ -140,14 +142,7 @@ def byte_unshuffle_uint32_le(data: bytes) -> bytes:
     """Inverse of byte_shuffle_uint32_le."""
     if len(data) % 4:
         raise ValueError(f"len must be multiple of 4, got {len(data)}")
-    n = len(data) // 4
-    r = bytearray(len(data))
-    for i in range(n):
-        off = i * 4
-        r[off : off + 4] = bytes(
-            [data[i], data[n + i], data[2 * n + i], data[3 * n + i]]
-        )
-    return bytes(r)
+    return np.frombuffer(data, dtype=np.uint8).reshape(4, -1).T.tobytes()
 
 
 # ── Block payload decoder ────────────────────────────────────────────────────
@@ -183,6 +178,40 @@ def decode_block(
             {"C": c, "N": nv, "O": o, "S": sv, "P": pv, "H": h, "mass_u": mass_u}
         )
     return results
+
+
+def decode_arrays(
+    raw: bytes, block_low_u: int, block_high_u: int, max_mass_u: int
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """То же, что :func:`decode_block`, но массивами и без цикла по формулам.
+
+    Returns
+    -------
+    tuple of numpy.ndarray
+        Массы (int64), количества C, N, O, S, P (int32, пять столбцов) и H.
+    """
+    if len(raw) % RECORD_SIZE:
+        raise ValueError(f"Unaligned: {len(raw)}")
+    codes = np.frombuffer(raw, dtype="<u4").astype(np.int64)
+    counts = np.stack(
+        [(codes >> shift) & mask for shift, _, mask in _ELEMENT_BITS.values()], axis=1
+    )
+    base = counts @ np.array([MASS_U[el] for el in ELEMENTS], dtype=np.int64)
+    valence = counts[:, 1] + counts[:, 4]
+    parity = valence & 1
+    h_m = MASS_U["H"]
+    rest = block_low_u - base - parity * h_m
+    h = parity + 2 * np.maximum(0, -((-rest) // (2 * h_m)))
+    mass = base + h * h_m
+    dbe = 2 * counts[:, 0] + 2 + valence - h
+    keep = (
+        (mass >= block_low_u)
+        & (mass < block_high_u)
+        & (mass <= max_mass_u)
+        & (dbe >= 0)
+        & (dbe % 2 == 0)
+    )
+    return mass[keep], counts[keep].astype(np.int32), h[keep].astype(np.int32)
 
 
 # ── String / DBE / mass helpers ──────────────────────────────────────────────

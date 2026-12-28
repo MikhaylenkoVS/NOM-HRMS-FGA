@@ -30,6 +30,7 @@ from src.core.spectrum._formula_check import counts_valid
 from src.core.spectrum._formula_source import open_formula_db
 from src.core.spectrum._load import load_spectrum
 from src.core.domain.molecule import parse_formula
+from _paths import diag_path
 
 CFG = FormulaSearchConfig(
     elements=("C", "H", "O", "N", "S", "P", "Cl"),
@@ -149,7 +150,7 @@ def main() -> None:
         flush=True,
     )
 
-    out = Path("D:/Temp/User/nom_restrict_cache")
+    out = Path(diag_path("nom_restrict_cache"))
     out.mkdir(parents=True, exist_ok=True)
     pd.to_pickle(
         {"src": src, "dmet": dmet, "dacet": dacet, "config": CFG},

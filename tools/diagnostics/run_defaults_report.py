@@ -9,7 +9,7 @@
 
 Запуск:
   python tools/diagnostics/run_defaults_report.py --dataset "Fulvagra F16" \
-      --json D:/Temp/User/defaults_f16.json
+      --json defaults_f16.json
 """
 
 from __future__ import annotations
@@ -21,6 +21,7 @@ import time
 from pathlib import Path
 
 from subtract_source_effect import REAL_SETS, _hist, _resolve  # type: ignore
+from _paths import diag_path
 
 
 def hist_of(values) -> dict[str, int]:
@@ -31,7 +32,7 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--dataset", default="Fulvagra F16")
     ap.add_argument("--variant", default="chorsphal")
-    ap.add_argument("--json", default="D:/Temp/User/defaults_f16.json")
+    ap.add_argument("--json", default=diag_path("defaults_f16.json"))
     a = ap.parse_args()
 
     s, m, d = REAL_SETS[a.dataset]

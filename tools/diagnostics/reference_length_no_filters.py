@@ -19,6 +19,7 @@ from src.configs import CHEM, PIPELINE
 from src.core.domain.molecule import parse_formula
 from src.core.pipeline._helpers import _ion_mode_from_sign
 from src.core.spectrum._series import _theor_ion_mass_cached
+from _paths import diag_path
 
 WINDOWS = (
     ("abs_0.0003", "abs", 0.00030),
@@ -57,7 +58,7 @@ def count_window(sorted_mz, mu, h):
 
 
 def main() -> None:
-    cache = pd.read_pickle("D:/Temp/User/nom_restrict_cache/restricted.pkl")
+    cache = pd.read_pickle(diag_path("nom_restrict_cache/restricted.pkl"))
     src, dmet, dacet = cache["src"], cache["dmet"], cache["dacet"]
     anchors = build_anchors(src)
     print("anchors", len(anchors), flush=True)
@@ -120,7 +121,7 @@ def main() -> None:
                 int(arr.max()),
                 flush=True,
             )
-    Path("D:/Temp/User/reference_length_no_filters.json").write_text(
+    Path(diag_path("reference_length_no_filters.json")).write_text(
         json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8"
     )
     print("saved")

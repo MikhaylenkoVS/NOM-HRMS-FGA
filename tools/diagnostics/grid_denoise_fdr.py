@@ -12,7 +12,7 @@ target-серии, 20 decoy-прогонов, FDR/q-value и метрики ка
 
 Запуск:
   python tools/diagnostics/grid_denoise_fdr.py \
-      --json D:/Temp/User/grid_denoise_fdr.json
+      --json grid_denoise_fdr.json
 """
 
 from __future__ import annotations
@@ -37,6 +37,7 @@ from src.core.spectrum._decoy import DECOY_SEED, decoy_shifts
 from src.core.spectrum._formula_source import open_formula_db
 from src.core.spectrum._load import load_spectrum
 from src.core.spectrum._validate import attach_formula_check
+from _paths import diag_path
 
 ALPHA = 0.05
 BATCH = 200
@@ -259,8 +260,8 @@ def prepare(cache_dir: Path):
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--json", default="D:/Temp/User/grid_denoise_fdr.json")
-    ap.add_argument("--cache-dir", default="D:/Temp/User/denoise_grid_cache")
+    ap.add_argument("--json", default=diag_path("grid_denoise_fdr.json"))
+    ap.add_argument("--cache-dir", default=diag_path("denoise_grid_cache"))
     ap.add_argument("--reuse", action="store_true")
     ap.add_argument(
         "--no-guard",

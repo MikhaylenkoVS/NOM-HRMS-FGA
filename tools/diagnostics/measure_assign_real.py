@@ -8,7 +8,7 @@
 
 Запуск:
   python tools/diagnostics/measure_assign_real.py --sets SRFA,"Fulvagra F14" \\
-      --peaks 2000 --peaks-none 200 --json D:/Temp/User/assign_real.json
+      --peaks 2000 --peaks-none 200 --json assign_real.json
 """
 
 from __future__ import annotations

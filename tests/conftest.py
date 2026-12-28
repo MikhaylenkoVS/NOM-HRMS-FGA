@@ -36,6 +36,20 @@ def test_sets_root() -> Path:
     return TEST_SETS_ROOT
 
 
+@pytest.fixture(scope="session")
+def formula_db():
+    """База формул проекта, как в пайплайне.
+
+    Без неё назначение идёт перебором: ~5 с на пик, часы на пять наборов.
+    """
+    from src.core.spectrum._formula_source import open_formula_db
+
+    db = open_formula_db()
+    if db is None:
+        pytest.skip("нет базы формул в data/formula_db")
+    return db
+
+
 # ── автоматическая маркировка ─────────────────────────────────────────────────
 
 

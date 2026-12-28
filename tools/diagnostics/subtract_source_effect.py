@@ -12,7 +12,7 @@ N_COOH / N_OH, а также сколько соединений изменил�
 
 Запуск:
   python tools/diagnostics/subtract_source_effect.py --dataset "Fulvagra F16" \
-      --variant chorsphal --json D:/Temp/User/subtract_f16.json
+      --variant chorsphal --json subtract_f16.json
 """
 
 from __future__ import annotations

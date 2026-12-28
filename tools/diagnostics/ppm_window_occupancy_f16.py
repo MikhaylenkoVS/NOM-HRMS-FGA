@@ -11,8 +11,8 @@ mu = m0 + n*delta. Для окон 0.5/1/2/3/5/10 ppm считается, ско
 
 Запуск (кеш уже содержит src + dmet/dacet RAW):
   python tools/diagnostics/ppm_window_occupancy_f16.py \
-      --cache D:/Temp/User/denoise_grid_cache/denoise_grid_src.pkl \
-      --out-dir D:/Temp/User
+      --cache denoise_grid_cache/denoise_grid_src.pkl \
+      --out-dir .
 """
 
 from __future__ import annotations
@@ -32,6 +32,7 @@ from src.core.domain.molecule import parse_formula
 from src.core.pipeline._helpers import _ion_mode_from_sign
 from src.core.spectrum import denoise
 from src.core.spectrum._series import _theor_ion_mass_cached
+from _paths import diag_path
 
 WINDOWS = (0.5, 1.0, 2.0, 3.0, 5.0, 10.0)
 MAX_DEG = 10
@@ -358,9 +359,9 @@ def reverse_counts(spec, positions: pd.DataFrame, deriv: str) -> list[dict]:
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument(
-        "--cache", default="D:/Temp/User/denoise_grid_cache/denoise_grid_src.pkl"
+        "--cache", default=diag_path("denoise_grid_cache/denoise_grid_src.pkl")
     )
-    ap.add_argument("--out-dir", default="D:/Temp/User")
+    ap.add_argument("--out-dir", default=diag_path(""))
     ap.add_argument("--md", default="docs/ppm_window_occupancy_f16.md")
     a = ap.parse_args()
 
@@ -395,7 +396,7 @@ def main() -> None:
     # Признак «у якоря есть серия» (для сравнения; отбор циркулярен).
     # c3/c3co лежат в кеше conflict_pairs, а не в кеше денойза.
     series_map = {}
-    series_cache = Path("D:/Temp/User/conflict_cache/series.pkl")
+    series_cache = Path(diag_path("conflict_cache/series.pkl"))
     if series_cache.exists():
         sc = pd.read_pickle(series_cache)
     else:

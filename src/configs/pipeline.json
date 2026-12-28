@@ -32,7 +32,7 @@
     "anchor_ppm": 10.0,
     "profile_check": false,
     "profile_max_jump": 10.0,
-    "profile_max_corr": 0.5
+    "profile_max_corr": null
   },
   "test_mode": {
     "load": {

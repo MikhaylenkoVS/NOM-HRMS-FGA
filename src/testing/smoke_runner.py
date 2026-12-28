@@ -153,6 +153,7 @@ def _run_one_set(set_dir: Path, output_dir: Path) -> SetSmokeResult:
             DELTA_CD3,
             DELTA_CD3CO,
         )
+        from src.core.spectrum._formula_source import open_formula_db
 
         # Загружаем и шумим — параметры из единого конфига
         _p = PIPELINE_PARAMS
@@ -177,7 +178,10 @@ def _run_one_set(set_dir: Path, output_dir: Path) -> SetSmokeResult:
 
         # Назначаем формулы (тот же вызов, что и в пайплайне)
         src_sp = assign_formulas(
-            src_sp, rel_error_ppm=_p["rel_error"], ion_mode=CHEM.default_ion_mode
+            src_sp,
+            rel_error_ppm=_p["rel_error"],
+            ion_mode=CHEM.default_ion_mode,
+            formula_db=open_formula_db(),
         )
 
         df_dmet = find_series(

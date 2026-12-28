@@ -32,6 +32,7 @@ jobs:
   test:
     name: Test (Python ${{ matrix.python-version }})
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     strategy:
       matrix:
         python-version: ['3.11', '3.12', '3.13']
@@ -58,6 +59,7 @@ jobs:
         run: |
           python -m pytest tests/unit/ -q --tb=short \
             --cov=src --cov-report=term-missing --cov-fail-under=25 \
+            --durations=15 \
             --ignore=tests/unit/test_formula_db.py \
             --ignore=tests/unit/test_ai_workflow.py
 
@@ -65,7 +67,6 @@ jobs:
         if: hashFiles('data/test_sets/set_01/original.csv') != ''
         run: |
           python -m pytest tests/integration/ -q --tb=short
-        continue-on-error: true
 
   ai-checks:
     name: AI Workflow Checks

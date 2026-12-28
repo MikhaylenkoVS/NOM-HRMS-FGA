@@ -11,7 +11,7 @@
   5. сохраняет результат в JSON (по проекту и сводный).
 
 Запуск (из корня проекта):
-  python tools/diagnostics/audit_competitors.py --root D:/Temp/User/competitors \
+  python tools/diagnostics/audit_competitors.py --root competitors \
       --out docs/competitors/raw --hit-cap 5000
 """
 
@@ -22,6 +22,7 @@ import json
 import re
 import subprocess
 from pathlib import Path
+from _paths import diag_path
 
 # ── Языки и расширения ─────────────────────────────────────────────────────
 LANG_BY_EXT = {
@@ -606,7 +607,7 @@ def scan_project(pid: str, root: Path, hit_cap: int) -> tuple[dict, dict, dict]:
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--root", default="D:/Temp/User/competitors")
+    ap.add_argument("--root", default=diag_path("competitors"))
     ap.add_argument("--out", default="docs/competitors/raw")
     ap.add_argument("--hit-cap", type=int, default=5000)
     ap.add_argument("--only", nargs="*", default=None)

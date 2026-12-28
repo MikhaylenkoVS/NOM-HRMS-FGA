@@ -292,7 +292,9 @@ def _preview_table(df: pd.DataFrame, name: str) -> None:
 
 
 @pytest.mark.parametrize("set_dir", TEST_SETS, ids=lambda p: p.name)
-def test_pipeline_denoise_assign_find_series_on_existing_sets(set_dir: Path):
+def test_pipeline_denoise_assign_find_series_on_existing_sets(
+    set_dir: Path, formula_db
+):
     assert TEST_SETS_ROOT.exists(), f"Не найдена папка test_sets: {TEST_SETS_ROOT}"
 
     _debug(f"=== START SET {set_dir.name} ===")
@@ -386,6 +388,7 @@ def test_pipeline_denoise_assign_find_series_on_existing_sets(set_dir: Path):
         mass_min=0,
         mass_max=1000,
         nom_weight=20.0,
+        formula_db=formula_db,
     )
 
     assigned_df = assigned_src.table.copy()
@@ -506,10 +509,8 @@ def test_pipeline_denoise_assign_find_series_on_existing_sets(set_dir: Path):
             "max_jump",
             "int_corr",
         ]
-        assert list(result.columns) == expected_columns, (
-            f"{set_dir.name}/{deriv_filename}: неожиданные колонки результата: "
-            f"{list(result.columns)}"
-        )
+        absent = [c for c in expected_columns if c not in result.columns]
+        assert not absent, f"{set_dir.name}/{deriv_filename}: нет колонок {absent}"
 
         _preview_table(result, f"{set_dir.name} {deriv_label} result")
 

@@ -14,8 +14,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path("tools/diagnostics")))
 from verify_formula_db_v3 import brute_force_bin  # независимая реализация
+from _paths import diag_path
 
-IDX = Path("D:/Temp/User/formula_db_v3/chorsphal_1000_v3.idx")
+IDX = Path(diag_path("formula_db_v3/chorsphal_1000_v3.idx"))
 BIN_WIDTH_U = 10_000_000_000  # 0.1 Да в единицах 1e-11
 TOTAL = 10001
 

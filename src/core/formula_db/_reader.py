@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
+import numpy as np
 import zstandard as zstd
 
 from ._packed import (
@@ -22,7 +23,8 @@ from ._packed import (
     unpack_c_n_o_s_p,
     byte_unshuffle_uint32_le,
     restore_h,
-    decode_block,
+    ELEMENTS,
+    decode_arrays,
     formula_to_string,
     calculate_exact_mass,
     dbe_from_counts,
@@ -99,7 +101,8 @@ class FormulaDatabaseReader:
         if self._file is None:
             self._file = open(self._fdb, "rb")
 
-    def _load_block(self, bin_id: int) -> list[dict]:
+    def _load_arrays(self, bin_id: int) -> tuple:
+        """Массы, количества C, N, O, S, P и H одного бина."""
         bm = self._blocks[bin_id]
         self._open()
         self._file.seek(bm["file_offset"])
@@ -118,7 +121,7 @@ class FormulaDatabaseReader:
             )
 
         raw = byte_unshuffle_uint32_le(shuffled)
-        return decode_block(raw, bm["mass_low_u"], bm["mass_high_u"], self._max_mass_u)
+        return decode_arrays(raw, bm["mass_low_u"], bm["mass_high_u"], self._max_mass_u)
 
     # ── Пакетный доступ к бинам (для полного перебора подстановок) ─────────
     def bin_ids(self, mass_lo: float, mass_hi: float) -> range:
@@ -134,8 +137,6 @@ class FormulaDatabaseReader:
         Результат кэшируется, чтобы не конвертировать одни и те же бины
         повторно при обработке соседних пиков.
         """
-        import numpy as np
-
         blocks = []
         for bi in bin_ids:
             if bi not in self._blocks:
@@ -143,35 +144,19 @@ class FormulaDatabaseReader:
             key = ("arr", self._manifest.get("database_version", ""), bi)
             cached = self._array_cache.get(key)
             if cached is None:
-                formulas = self._load_block(bi)
-                n = len(formulas)
-                if n:
-                    mass_u = np.fromiter(
-                        (f["mass_u"] for f in formulas), dtype=np.int64, count=n
-                    )
-                    counts = np.empty((n, 6), dtype=np.int32)
-                    for j, el in enumerate(("C", "N", "O", "S", "P")):
-                        counts[:, j] = np.fromiter(
-                            (f[el] for f in formulas), dtype=np.int32, count=n
-                        )
-                    counts[:, 5] = 0
-                    h = np.fromiter((f["H"] for f in formulas), dtype=np.int32, count=n)
-                    cached = (mass_u, counts, h)
-                else:
-                    cached = None
+                mass_u, counts, h = self._load_arrays(bi)
+                if len(mass_u):
+                    placeholder = np.zeros((len(h), 1), dtype=np.int32)
+                    cached = (mass_u, np.hstack([counts, placeholder]), h)
                 self._array_cache.put(key, cached)
             if cached is not None:
                 blocks.append(cached)
         if not blocks:
-            import numpy as np
-
             return (
                 np.zeros(0, dtype=np.int64),
                 np.zeros((0, 6), dtype=np.int32),
                 np.zeros(0, dtype=np.int32),
             )
-        import numpy as np
-
         return (
             np.concatenate([b[0] for b in blocks]),
             np.concatenate([b[1] for b in blocks]),
@@ -200,35 +185,31 @@ class FormulaDatabaseReader:
             if bi not in self._blocks:
                 continue
             key = (self._manifest.get("database_version", ""), bi)
-            formulas = self._cache.get(key)
-            if formulas is None:
-                formulas = self._load_block(bi)
-                self._cache.put(key, formulas)
+            arrays = self._cache.get(key)
+            if arrays is None:
+                arrays = self._load_arrays(bi)
+                self._cache.put(key, arrays)
+            masses, counts, hydrogens = arrays
 
-            for cts in formulas:
+            for i in np.flatnonzero(np.abs(masses - target_u) <= delta_u):
+                cts = dict(zip(ELEMENTS, counts[i].tolist()))
+                cts["H"] = int(hydrogens[i])
                 fstr = formula_to_string(cts)
                 if fstr in seen:
                     continue
-                mass_u = cts["mass_u"]
-                err = abs(mass_u - target_u)
-                if err > delta_u:
-                    continue
-                err_ppm = (err / target_u) * 1e6
-
                 if element_filter:
                     if any(
                         cts.get(el, 0) < lo or cts.get(el, 0) > hi
                         for el, (lo, hi) in element_filter.items()
                     ):
                         continue
-
+                mass_u = int(masses[i])
                 results.append(
                     SearchResult(
                         fstr,
-                        # Только элементы: служебный ключ mass_u в counts не нужен.
-                        {el: v for el, v in cts.items() if el != "mass_u"},
+                        cts,
                         mass_u / MASS_SCALE,
-                        err_ppm,
+                        abs(mass_u - target_u) / target_u * 1e6,
                         dbe_from_counts(cts),
                     )
                 )

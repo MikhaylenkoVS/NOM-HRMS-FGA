@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import itertools
 import json
+import os
 import struct
 import sys
 from pathlib import Path
@@ -30,7 +31,12 @@ from src.core.formula_db._reader_v3 import (
 
 # ── Синтетическая база ─────────────────────────────────────────────────────
 
-REAL_MANIFEST = Path("D:/Temp/User/formula_db_v3/chorsphal_1000_v3.manifest.json")
+#: Полная база в репозиторий не входит: путь задаёт переменная окружения.
+REAL_MANIFEST = Path(
+    os.environ.get(
+        "NOM_FORMULA_DB_V3", "data/formula_db/chorsphal_1000_v3.manifest.json"
+    )
+)
 REPO_CHNOSP = Path("data/formula_db/chposp_1000_zstd9_v2.manifest.json")
 
 

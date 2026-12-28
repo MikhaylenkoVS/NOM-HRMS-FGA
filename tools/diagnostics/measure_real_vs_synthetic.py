@@ -25,8 +25,9 @@ from src.core.spectrum._assign import assign_formulas
 from src.core.spectrum._denoise import denoise
 from src.core.spectrum._formula_source import open_formula_db
 from src.core.spectrum._load import load_spectrum
+from _paths import user_file
 
-REAL = "C:/Users/mvs/Downloads/SRFA_ESI_480k_128_m-s Scan[1]_averaged.csv"
+REAL = str(user_file("NOM_REAL_SPECTRUM"))
 SYNTH = "data/test_sets/set_01/original.csv"
 
 
