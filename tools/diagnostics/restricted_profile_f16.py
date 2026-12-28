@@ -37,6 +37,7 @@ from src.core.spectrum._series import _theor_ion_mass_cached
 from src.core.spectrum._validate import attach_fdr
 
 from profile_resolve import profile_peaks
+from _paths import diag_path
 
 WINDOWS = (
     0.00010,
@@ -384,10 +385,10 @@ def soft_filter(scored: pd.DataFrame, status_map: dict, mass_to_idx: dict) -> di
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--cache", default="D:/Temp/User/nom_restrict_cache/restricted.pkl")
-    ap.add_argument("--out-dir", default="D:/Temp/User")
+    ap.add_argument("--cache", default=diag_path("nom_restrict_cache/restricted.pkl"))
+    ap.add_argument("--out-dir", default=diag_path(""))
     ap.add_argument("--limit", type=int, default=0, help="для smoke-теста")
-    ap.add_argument("--json", default="D:/Temp/User/restricted_profile_f16.json")
+    ap.add_argument("--json", default=diag_path("restricted_profile_f16.json"))
     a = ap.parse_args()
 
     t0 = time.perf_counter()

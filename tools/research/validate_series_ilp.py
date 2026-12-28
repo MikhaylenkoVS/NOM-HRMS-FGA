@@ -134,34 +134,55 @@ def _merge(mz, y, r400=411_000.0):
     return center, total, center / width
 
 
-def synthesize(formulas, rng, noise_peaks=1500):
+def synthesize(
+    formulas,
+    rng,
+    noise_peaks=1500,
+    first=0.62,
+    decay=0.8,
+    first_s=0.25,
+    decay_s=0.15,
+    sigma=0.22,
+    conversion=1.0,
+    groups=1.0,
+    spread=0.2,
+    n_max=5,
+    flat=0.0,
+):
     """Спектры опытов А и Б с известными длинами; шум равен 1.
 
-    Огибающая биномиальная, лестница H/D и 13C добавлены каждому иону.
-    ``obs_e`` — номер последней ступени, чей собственный сигнал не ниже 3.
+    Огибающая биномиальная, лестница H/D (``first``, ``decay``) и 13C добавлены
+    каждому иону. ``conversion`` и ``groups`` — множители степени превращения и
+    доли групп, ``spread`` — разброс интенсивностей, ``flat`` > 0 заменяет
+    огибающую случайной.
+    ``obs_e`` — номер последней ступени, чей собственный сигнал не ниже 3,
+    ``own_e`` — не ниже 2 (такой ион ещё может дать пик выше порога).
     """
     from scipy.stats import binom
 
     t = formulas.reset_index(drop=True).copy()
     m, oxygen, mz = len(t), t.O.to_numpy(), t.mz.to_numpy()
-    ratio = np.clip(0.25 + 0.5 * oxygen / t.C.to_numpy(), 0.1, 0.7)
-    a = np.minimum(rng.binomial(5, ratio), oxygen // 2)
-    b = np.minimum(rng.binomial(5, 0.35, m), oxygen - 2 * a)
+    ratio = np.clip(0.25 + 0.5 * oxygen / t.C.to_numpy(), 0.1, 0.7) * groups
+    a = np.minimum(rng.binomial(n_max, ratio), oxygen // 2)
+    b = np.minimum(rng.binomial(n_max, 0.35 * groups, m), oxygen - 2 * a)
     a[rng.random(m) < 0.12] = 0
     b[rng.random(m) < 0.15] = 0
     base = t.intensity.to_numpy() / np.median(t.intensity) * 25
     out = {}
     for e, n in (("A", a), ("B", b)):
         shape = (6, 6) if e == "A" else (5, 7)
-        conversion = np.clip(rng.beta(*shape, m), 0.1, 0.9)
-        first = np.exp(rng.normal(np.log(0.62), 0.25, m))
-        decay = np.exp(rng.normal(np.log(0.8), 0.15, (m, 5)))
-        ladder = np.c_[np.ones(m), first[:, None] * np.c_[np.ones(m), decay.cumprod(1)]]
+        rate = np.clip(rng.beta(*shape, m) * conversion, 0.05, 0.9)
+        start = np.exp(rng.normal(np.log(max(first, 1e-6)), first_s, m))
+        fall = np.exp(rng.normal(np.log(decay), decay_s, (m, 5))).cumprod(1)
+        ladder = np.c_[np.ones(m), start[:, None] * np.c_[np.ones(m), fall]]
         ladder *= np.arange(7) <= np.clip(t.H.to_numpy() - 2 * n, 0, 6)[:, None]
         ladder /= ladder.sum(1, keepdims=True)
-        lines, heights, observed = [], [], np.zeros(m, int)
+        lines, heights = [], []
+        observed, present = np.zeros(m, int), np.zeros(m, int)
         for k in range(n.max() + 1):
-            y = base * binom.pmf(k, n, conversion) * np.exp(rng.normal(0, 0.2, m))
+            y = base * binom.pmf(k, n, rate) * np.exp(rng.normal(0, spread, m))
+            if flat:
+                y = base / (n + 1) * np.exp(rng.normal(0, flat, m))
             if e == "A":
                 last = np.where(
                     b == 0, rng.uniform(0.05, 0.3, m), rng.uniform(0.5, 1, m)
@@ -171,6 +192,7 @@ def synthesize(formulas, rng, noise_peaks=1500):
                 y *= 0.85**k
             y = np.where(k <= n, y, 0.0)
             observed[(y * ladder[:, 0] >= 3) & (k <= n)] = k
+            present[(y * ladder[:, 0] >= 2) & (k <= n)] = k
             for j in range(7):
                 x = mz + k * SHIFT[e] + j * HD_SHIFT
                 lines += [x, x + C13_SHIFT]
@@ -186,11 +208,11 @@ def synthesize(formulas, rng, noise_peaks=1500):
         heights.append(rng.lognormal(np.log(5), 0.6, noise_peaks))
         c, y, resolution = _merge(np.concatenate(lines), np.concatenate(heights))
         y = np.maximum(y + rng.normal(0, 1, len(y)), 0.1)
-        error = rng.normal(0, np.sqrt(0.22**2 + (1.3 / y.clip(3)) ** 2))
+        error = rng.normal(0, np.sqrt(sigma**2 + (1.3 / y.clip(3)) ** 2))
         out[e] = pd.DataFrame(
             dict(mass=c * (1 + error * 1e-6), intensity=y, noise=1.0)
         ).assign(resolution=resolution)
-        t[f"true_{e}"], t[f"obs_{e}"] = n, observed
+        t[f"true_{e}"], t[f"obs_{e}"], t[f"own_{e}"] = n, observed, present
     return out, t
 
 

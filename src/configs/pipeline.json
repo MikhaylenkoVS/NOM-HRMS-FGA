@@ -7,7 +7,7 @@
     "sep": ",",
     "load_mass_min": 0.0,
     "load_mass_max": 1000.0,
-    "noise_force": 2.0,
+    "noise_force": 1.0,
     "noise_intensity": null,
     "rel_error": 1.0,
     "sign": "-",
@@ -16,6 +16,12 @@
     "ppm_tol": 2.0,
     "max_groups": 20,
     "max_gaps": 0,
+    "confirmation_mode": "overlap_only",
+    "snr_min": 3.0,
+    "noise_source": "mad",
+    "series_engine": "greedy",
+    "calibrate_masses": true,
+    "formula_selection": "auto",
     "allow_gaps": false,
     "denoise_derivatives": true,
     "ratios_enabled": true,
@@ -26,7 +32,7 @@
     "anchor_ppm": 10.0,
     "profile_check": false,
     "profile_max_jump": 10.0,
-    "profile_max_corr": 0.5
+    "profile_max_corr": null
   },
   "test_mode": {
     "load": {

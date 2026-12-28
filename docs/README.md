@@ -135,3 +135,45 @@ docs/ — документация проекта NOM-HRMS-FGA
   penalty_calibration_f16.md
                              FDR по длине серии и калибровка весов на F16.
 
+  real_sets_analysis_2026-10-22.md
+                             Полный прогон F16/SRFA/F14 и сводка для статьи.
+
+  formula_assignment_cho_priority.md
+                             Априорный приоритет CHO-формул в NOM-like области.
+
+  real_sets_overlap_only_2026-10-22.md
+                             Пересчёт по правилу overlap-only и сравнение с ручной
+                             обработкой F14/F16 из DOCX.
+
+  real_sets_cho_priority_2026-10-22.md
+                             Прогон с CHO-приоритетом и сравнение с DOCX.
+
+  manual_peak_overlap_details.md
+                             Source/conflict overlap по каждому ручному пику.
+
+  manual_vs_pipeline_cho.md
+                             Построчное сравнение ручных COOH/OH с ПО после
+                             CHO-приоритета.
+
+  manual_snr_table.md
+                             Таблицы I(mu)/локальный шум для 22 якорей
+                             Тарабрина, степени 1–10 (CD3 и CD3CO).
+
+  real_sets_snr3_2026-10-24.md
+                             Прогон F14/F16 с жёстким S/N < 3 и сравнение
+                             с ручной обработкой.
+
+  manual_vs_pipeline_snr3.md
+                             Построчное сравнение после S/N-фильтра.
+
+  manual_peak_overlap_details_snr3.md
+                             Source/conflict-детали после S/N-фильтра.
+
+  centroid_snr_vs_raw_snr.md
+                             Почему RAW-профильный S/N не совпал с таблицей
+                             и как перешли на общий центроидный критерий.
+
+  manual_vs_pipeline_centroid_snr.md
+                             Сравнение с ручной обработкой после
+                             центроидного S/N < 3.
+

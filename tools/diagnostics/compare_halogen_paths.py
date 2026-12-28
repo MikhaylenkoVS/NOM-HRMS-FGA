@@ -17,7 +17,7 @@
 
 Запуск:
   python tools/diagnostics/compare_halogen_paths.py --datasets set_01,set_02 \
-      --json D:/Temp/User/halogen_paths.json
+      --json halogen_paths.json
 """
 
 from __future__ import annotations

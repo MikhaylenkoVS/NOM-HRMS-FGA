@@ -31,8 +31,8 @@ ambiguous осталось бы, если не считать конфликты
 
 Запуск:
   python tools/diagnostics/conflict_pairs_f16.py \
-      --json D:/Temp/User/conflicts_f16.json \
-      --csv D:/Temp/User/conflicts_f16_pairs.csv
+      --json conflicts_f16.json \
+      --csv conflicts_f16_pairs.csv
 """
 
 from __future__ import annotations
@@ -60,6 +60,7 @@ from src.core.spectrum._formula_source import open_formula_db
 from src.core.spectrum._load import load_spectrum
 from src.core.spectrum._series import _theor_ion_mass_cached
 from src.core.spectrum._validate import attach_fdr, attach_formula_check
+from _paths import diag_path
 
 #: Допуск на «ту же исходную массу» (ppm).
 SAME_PPM = 5.0
@@ -423,9 +424,9 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--dataset", default="Fulvagra F16")
     ap.add_argument("--variant", default="chorsphal")
-    ap.add_argument("--json", default="D:/Temp/User/conflicts_f16.json")
-    ap.add_argument("--csv", default="D:/Temp/User/conflicts_f16_pairs.csv")
-    ap.add_argument("--cache-dir", default="D:/Temp/User/conflict_cache")
+    ap.add_argument("--json", default=diag_path("conflicts_f16.json"))
+    ap.add_argument("--csv", default=diag_path("conflicts_f16_pairs.csv"))
+    ap.add_argument("--cache-dir", default=diag_path("conflict_cache"))
     ap.add_argument("--reuse", action="store_true", help="взять серии из кеша")
     a = ap.parse_args()
 

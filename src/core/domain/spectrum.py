@@ -317,10 +317,24 @@ class Spectrum:
     # noise_filter (clean-room GMM-based auto-mode, MPL-2.0)
     # ------------------------------------------------------------------
 
+    def _noise_scale(self) -> np.ndarray | None:
+        """Приборный шум в точке каждого пика; ``None``, если его нет.
+
+        Пропуски заполняются интерполяцией по m/z.
+        """
+        if "noise" not in self.table.columns:
+            return None
+        noise = self.table["noise"].to_numpy(dtype=float)
+        good = np.isfinite(noise) & (noise > 0)
+        if good.sum() < max(2, 0.5 * len(noise)):
+            return None
+        order = np.argsort(self.mass[good], kind="stable")
+        return np.interp(self.mass, self.mass[good][order], noise[good][order])
+
     def noise_filter(
         self,
         *,
-        force: float = 2.0,
+        force: float = NOISE_CFG.force,
         intensity: float | None = None,
         quantile: float | None = None,
         intensity_relative: bool = False,
@@ -331,11 +345,10 @@ class Spectrum:
 
         Parameter priority: ``intensity`` > ``quantile`` > auto (GMM + BIC).
 
-        The **auto** mode fits a 1-D Gaussian mixture model to
-        ``log10(intensities)``, selects the number of components via BIC,
-        and sets the threshold at the intersection of the two lowest-mean
-        Gaussians — the noise / signal boundary.  The result is multiplied
-        by *force* (default 2.0; use 1.0 for the exact boundary).
+        Режим **auto**: смесь гауссиан на lg(I / шум), если в таблице есть
+        приборный шум (он растёт с m/z), иначе на lg I. Порог — пересечение
+        плотностей шума и сигнала, умноженное на *force* (1.0 — сама граница).
+        Уже обрезанный список не фильтруется.
 
         ``intensity`` is an absolute threshold by default.  With
         ``intensity_relative=True`` it is interpreted as a fraction of the
@@ -375,13 +388,40 @@ class Spectrum:
             intens = self.intensity[self.intensity > 0]
             if len(intens) < 3:
                 return self.copy()
-            result = compute_noise_threshold(intens, max_components=max_components)
-            threshold = result.threshold * force
+            scale = self._noise_scale()
+            has_noise = scale is not None
+            if not has_noise:
+                scale = np.ones(len(self._peaks))
+            values = self.intensity / scale
+            # Шумовые пики лежат около S/N < 1. Если их нет, смесь делит на
+            # части сам сигнал, и такой порог применять нельзя.
+            if has_noise and np.quantile(values, 0.05) > 1.0:
+                logger.warning(
+                    "Шумоподавление: пиков с S/N < 1 нет, список уже "
+                    "отфильтрован — спектр оставлен без изменений"
+                )
+                return self.copy()
+            result = compute_noise_threshold(
+                values[values > 0], max_components=max_components
+            )
+            if result.status != "ok":
+                logger.warning(
+                    "Шумоподавление: %s — спектр оставлен без изменений",
+                    (
+                        "список уже обрезан, шум не виден"
+                        if result.status == "truncated"
+                        else "шум и сигнал не разделяются"
+                    ),
+                )
+                return self.copy()
+            threshold = result.threshold * force * scale
+            if max_removed_ratio is None:
+                max_removed_ratio = 1.0
 
         # ── Предохранители ─────────────────────────────────────────────────
         # Нечисловой порог (вырожденный GMM: одна популяция, одинаковые
         # интенсивности и т.п.) — спектр не фильтруем.
-        if threshold is None or not np.isfinite(threshold):
+        if threshold is None or not np.all(np.isfinite(threshold)):
             logger.warning(
                 "Шумоподавление: порог не определён (%r) — спектр оставлен "
                 "без изменений",
@@ -389,7 +429,8 @@ class Spectrum:
             )
             return self.copy()
 
-        keep = [p for p in self._peaks if p.intensity > threshold]
+        limits = np.broadcast_to(threshold, len(self._peaks))
+        keep = [p for p, lim in zip(self._peaks, limits) if p.intensity > lim]
         n_total = len(self._peaks)
         if n_total:
             removed_ratio = 1.0 - len(keep) / n_total
@@ -403,7 +444,7 @@ class Spectrum:
                     "Шумоподавление: порог %.3g отсекает %.0f%% пиков "
                     "(> %.0f%%) — похоже, шумовой популяции в файле нет или "
                     "пиклист уже отфильтрован; фильтр не применён",
-                    threshold,
+                    float(np.median(limits)),
                     100 * removed_ratio,
                     100 * max_removed,
                 )

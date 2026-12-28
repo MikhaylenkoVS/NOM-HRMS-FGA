@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "nom-hrms-fga"
-version = "0.10.0"
+version = "0.10.2"
 description = "NOM HRMS FGA: functional-group analyzer for natural organic matter (NOM) mass spectra"
 readme = "README.md"
 license = {text = "MPL-2.0"}
@@ -45,6 +45,8 @@ dev = [
     # Обоснование (AGENTS.md, правило 7): используется в CI-шаге «Unit tests»
     # (--cov=src) и локально; не является runtime-зависимостью.
     "pytest-cov>=5.0",
+    # Зависший тест падает с именем, а не держит CI до предела в 6 часов.
+    "pytest-timeout>=2.3",
     "black>=24.0",
     "flake8>=7.0",
     # Без них тесты ILP и априорного блока пропускаются; приложению не нужны.
@@ -86,6 +88,7 @@ src = [
     "configs/*.json",
     "configs/constants/*.json",
     "configs/presets/*.json",
+    "core/series_ilp/*.json",
 ]
 
 [tool.black]
@@ -96,6 +99,8 @@ target-version = ["py310"]
 minversion = "7.0"
 pythonpath = ["."]
 testpaths = ["tests"]
+# Секунд на один тест (плагин pytest-timeout из набора dev).
+timeout = 600
 markers = [
     "slow: slow tests",
     "integration: integration tests",

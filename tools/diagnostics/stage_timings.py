@@ -16,7 +16,7 @@ production-код не меняется, а цифры соответствую�
 
 Запуск:
   python tools/diagnostics/stage_timings.py --datasets real --variants chorsphal chnosp \
-      --json D:/Temp/User/stage_timings_real.json
+      --json stage_timings_real.json
 """
 
 from __future__ import annotations

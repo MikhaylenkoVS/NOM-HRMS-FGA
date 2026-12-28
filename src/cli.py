@@ -195,7 +195,10 @@ def _build_parser() -> argparse.ArgumentParser:
         "--profile-max-corr",
         type=float,
         default=None,
-        help="максимальная корреляция «номер ступени — интенсивность»",
+        help=(
+            "максимальная корреляция «номер ступени — интенсивность» "
+            "(по умолчанию не проверяется)"
+        ),
     )
     p.add_argument(
         "--series-anchor",
@@ -230,6 +233,47 @@ def _build_parser() -> argparse.ArgumentParser:
         default=None,
         help="допустимое число пропущенных ступеней внутри серии "
         "(по умолчанию 0 — без пропусков)",
+    )
+    p.add_argument(
+        "--series-engine",
+        choices=["greedy", "ilp"],
+        default=None,
+        help="ilp — добавить колонки ILP_* с границами и вероятностями длин "
+        "(по умолчанию greedy)",
+    )
+    p.add_argument(
+        "--instrument-profile",
+        default=None,
+        help="JSON-профиль прибора для --series-engine ilp "
+        "(создаёт tools/calibrate_instrument.py)",
+    )
+    p.add_argument(
+        "--calibrate-masses",
+        action="store_true",
+        default=None,
+        help="исправить массы трёх спектров по формулам CHO до назначения формул "
+        "(нужна колонка noise из RAW; включено по умолчанию)",
+    )
+    p.add_argument(
+        "--no-calibrate-masses",
+        dest="calibrate_masses",
+        action="store_false",
+        default=None,
+        help="не исправлять массы",
+    )
+    p.add_argument(
+        "--formula-selection",
+        choices=["auto", "posterior", "rules"],
+        default=None,
+        help="posterior — вероятность формулы с учётом заряда 1 и 2 и пика 13C "
+        "(C/H/O/N/S, нужна колонка noise), rules — прежние правила, auto — "
+        "posterior при наличии noise (по умолчанию)",
+    )
+    p.add_argument(
+        "--noise-source",
+        choices=["mad", "instrument"],
+        default=None,
+        help="шум для порога S/N: mad — по соседним пикам, instrument — из RAW",
     )
     p.add_argument(
         "--allow-gaps",
@@ -410,6 +454,15 @@ def main(argv=None) -> int:
         kwargs["sep"] = args.sep
     if args.max_gaps is not None:
         kwargs["max_gaps"] = args.max_gaps
+    for key in (
+        "series_engine",
+        "instrument_profile",
+        "noise_source",
+        "calibrate_masses",
+        "formula_selection",
+    ):
+        if getattr(args, key) is not None:
+            kwargs[key] = getattr(args, key)
     if args.require_first_step is not None:
         kwargs["require_first_step"] = args.require_first_step
     if args.significance_level is not None:
@@ -451,21 +504,6 @@ def main(argv=None) -> int:
             kwargs["brutto_dict"] = _parse_element_ranges(args.element_ranges)
         except ValueError as e:
             print(f"Ошибка: неверный --element-ranges: {e}", file=sys.stderr)
-            return 1
-
-    if args.segment_width is not None:
-        single = (
-            "series_engine",
-            "noise_source",
-            "instrument_profile",
-            "calibrate_masses",
-        )
-        if any(key in kwargs for key in single):
-            print(
-                "Ошибка: --series-engine, --noise-source, --instrument-profile и "
-                "--calibrate-masses не поддерживаются вместе с --segment-width",
-                file=sys.stderr,
-            )
             return 1
 
     # ── 2. Запуск пайплайна (прогресс → stderr) ────────────────────────────────
@@ -524,6 +562,12 @@ def main(argv=None) -> int:
             from src.core.pipeline._export import export_result_table
 
             export_result_table(res.table, args.output)
+            dianions = getattr(res, "dianions", None)
+            if dianions is not None and not dianions.empty:
+                from pathlib import Path
+
+                out = Path(args.output)
+                export_result_table(dianions, str(out.with_stem(out.stem + "_z2")))
         else:
             res.table.to_csv(sys.stdout, index=False, sep=";")
     except Exception as e:

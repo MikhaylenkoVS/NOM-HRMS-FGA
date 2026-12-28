@@ -153,5 +153,22 @@
     "show_warning": false,
     "show_warning_note": "Показ предупреждения о числе комбинаций выключен: замеры на set_01 и на реальном SRFA дали незначительное замедление (×1.4–1.8 на переходе 16 → все комбинации, ×1.46 по всему пайплайну). Механика предупреждения оставлена в коде (halogen_search_plan, _halogen_warning_text, _halogen_warning) и включается этим флагом."
   },
+  "posterior": {
+    "_note": "Назначение формул по апостериорной вероятности (src/core/spectrum/_posterior.py): только C/H/O/N/S, ионы [M-H]- и [M-2H]2-, нужна колонка noise.",
+    "max_n": 2,
+    "max_s": 1,
+    "min_hc": 0.3,
+    "window_ppm": 1.5,
+    "dianion_min_mz": 150.0,
+    "isotope_ppm": 1.0,
+    "isotope_min_snr": 5.0,
+    "isotope_mask_mda": 2.2,
+    "crowded_ppm": 0.25,
+    "weak_peak_shift": true,
+    "mass_error_tail": 0.1,
+    "iterations": 150,
+    "fdr": 0.05,
+    "min_peaks": 1000
+  },
   "_cho_priority_note": "CHO-формулы в NOM-like области (O/C 0.2–0.7, H/C 0.7–1.5) получают бонус bonus_cho_nom=100 к score; это мягкий tie-break, жёсткие изотопные противоречия (1e6) сильнее."
 }

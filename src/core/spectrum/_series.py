@@ -8,6 +8,7 @@ import pandas as pd
 from src.configs import CHEM
 from ._chem import exact_mass_from_counts
 from ._penalty import PenaltyWeights
+from ._shape import NOT_TESTED, VIOLATED, shape_check
 from ._generate import _neutral_to_ion_mass
 from src.core.domain.molecule import parse_formula
 
@@ -64,6 +65,27 @@ def _find_peak_sorted(mz_sorted: np.ndarray, target_mz: float, ppm_tol: float):
     return best
 
 
+def _nearest_index(sorted_mz: np.ndarray, mz: float) -> int:
+    pos = int(np.searchsorted(sorted_mz, mz))
+    left, right = max(0, pos - 1), min(len(sorted_mz) - 1, pos)
+    if abs(sorted_mz[left] - mz) <= abs(sorted_mz[right] - mz):
+        return left
+    return right
+
+
+def _series_shape(row, dm, di, local_snr, ppm_tol) -> dict:
+    """Форма распределения серии вместе с непрореагировавшим соединением."""
+    steps = {}
+    root = _find_peak_sorted(dm, float(row.m0_ref), ppm_tol)
+    if root is not None:
+        steps[0] = (float(di[root]), 1.0 / max(local_snr(dm[root]), 1e-9))
+    for detail in row.step_details:
+        if detail.get("mz") is not None:
+            snr = detail.get("snr_local", float("nan"))
+            steps[int(detail["n"])] = (detail["intensity"], 1.0 / max(snr, 1e-9))
+    return shape_check(steps)
+
+
 def _count_in_window(sorted_mz: np.ndarray, target_mz: float, ppm_tol: float) -> int:
     """Сколько пиков попадает в ppm-окно вокруг target."""
     if sorted_mz.size == 0:
@@ -112,12 +134,29 @@ def _add_penalty(detail: dict, key: str, value: float, reason: str) -> None:
         reasons.append(reason)
 
 
-def _finalize_policy(details: list[dict]) -> dict:
-    """Пересчитать confidence/confirmed/ambiguous по текущим штрафам."""
+def _finalize_policy(
+    details: list[dict], *, confirmation_mode: str = "overlap_only"
+) -> dict:
+    """Пересчитать confidence/confirmed/ambiguous.
+
+    По умолчанию (``overlap_only``) ступень считается reliable, если у неё
+    нет только двух блокирующих штрафов — ``source_overlap`` и
+    ``conflict_overlap``. Остальные штрафы (изотоп, O-лимит, профиль и т.п.)
+    сохраняются в confidence/reasons, но не отсекают ступень: их шкала ещё
+    не валидирована. Режим ``all_penalties`` оставлен для экспериментов.
+    """
+    if confirmation_mode not in ("overlap_only", "all_penalties"):
+        raise ValueError(f"неизвестный confirmation_mode: {confirmation_mode}")
     for d in details:
-        total = min(100.0, float(sum(d.get("penalties", {}).values())))
+        penalties = d.get("penalties", {})
+        total = min(100.0, float(sum(penalties.values())))
         d["confidence"] = round(100.0 - total, 1)
-        if d.get("status") != "gap":
+        if d.get("status") == "gap":
+            continue
+        if confirmation_mode == "overlap_only":
+            blocked = "source_overlap" in penalties or "conflict_overlap" in penalties
+            d["status"] = "ambiguous" if blocked else "reliable"
+        else:
             d["status"] = "reliable" if total == 0.0 else "ambiguous"
 
     reliable_ns = [d["n"] for d in details if d.get("status") == "reliable"]
@@ -211,21 +250,25 @@ def find_series(
     ppm_tol=5.0,
     max_groups=20,
     max_gaps=0,
+    confirmation_mode: str = "overlap_only",
     require_first_step: bool = False,
     significance_level: float = 0.95,
     anchor_column: str | None = None,
     profile_check: bool = False,
     formula_check: bool = False,
     profile_max_jump: float | None = 10.0,
-    profile_max_corr: float | None = 0.5,
+    profile_max_corr: float | None = None,
     raw_path: str | None = None,
     profile_scans: int = 16,
     resolution_scans: int | None = None,
     profile_min_persistence: float = 0.8,
+    snr_min: float = 3.0,
+    noise_source: str = "mad",
     weights: PenaltyWeights | None = None,
     allow_gaps: bool | None = None,
     max_consecutive_misses=3,
     ion_mode: str | None = None,
+    raw_shift=None,
     progress_callback=None,
 ):
     """Detect homologous derivatization series in a labelled spectrum.
@@ -260,14 +303,19 @@ def find_series(
         и ``None`` — используется ``max_gaps`` (число пропусков ограничено).
         Оставлен для совместимости. Default ``None``.
     profile_check : bool, optional
-        Включить проверку профиля интенсивностей продуктов (по умолчанию
-        выключено — сначала сравниваем на данных). Default ``False``.
+        Учитывать в ``profile_ok`` скачки интенсивности и форму
+        распределения. Серия из-за проверки никогда не удаляется. Колонка
+        ``shape`` (:mod:`~src.core.spectrum._shape`) считается всегда.
+        Default ``False``.
     profile_max_jump : float or None, optional
         Максимально допустимое отношение I(n+1)/I(n) между соседними
         ступенями. ``None`` — проверка отключена. Default 10.0.
     profile_max_corr : float or None, optional
         Максимально допустимая корреляция Спирмена «номер ступени —
-        интенсивность». ``None`` — отключена. Default 0.5.
+        интенсивность». Рост интенсивностей нормален при высокой конверсии,
+        поэтому по умолчанию отключена (``None``).
+    raw_shift : tuple of arrays or None, optional
+        ``(m/z, ppm)`` — поправка от откалиброванной шкалы к шкале RAW.
     anchor_column : str or None, optional
         Колонка исходного спектра с наблюдаемой m/z того же соединения в
         производном спектре (``anchor_mz_dmet`` / ``anchor_mz_dacet``).
@@ -322,6 +370,10 @@ def find_series(
     """
 
     weights = weights or PenaltyWeights()
+    if noise_source not in ("mad", "instrument"):
+        raise ValueError(
+            f"noise_source: ожидается 'mad' или 'instrument', получено {noise_source!r}"
+        )
     if ppm_tol <= 0:
         raise ValueError(f"ppm_tol должно быть > 0, получено {ppm_tol}")
     if max_groups < 1 or max_consecutive_misses < 1:
@@ -482,6 +534,7 @@ def find_series(
                 for step in found_steps
                 if 0 <= int(step) - 1 < len(series_mz)
             }
+            found_y = dict(zip(found_steps, found_intensities))
             iso_status = str(getattr(row, "iso_status", "") or "")
             try:
                 iso_dev = float(getattr(row, "iso_dev", float("nan")))
@@ -526,6 +579,7 @@ def find_series(
                     {
                         "n": n,
                         "mz": float(found_mz[n]),
+                        "intensity": found_y[n],
                         "n_deriv": int(n_deriv),
                         "n_src": int(n_src),
                         "src_mz": src_hits,
@@ -572,18 +626,19 @@ def find_series(
                     ):
                         last_detail = details[-1]
                         last_detail["int_corr"] = float(int_corr)
-                        if last_detail.get("status") == "reliable":
-                            continue
-                        _add_penalty(
-                            last_detail,
-                            "intensity_profile",
-                            weights.intensity(
-                                5.0 * (float(int_corr) - float(profile_max_corr)) / 0.5
-                            ),
-                            "несогласованный профиль интенсивностей",
-                        )
+                        if last_detail.get("status") != "reliable":
+                            _add_penalty(
+                                last_detail,
+                                "intensity_profile",
+                                weights.intensity(
+                                    5.0
+                                    * (float(int_corr) - float(profile_max_corr))
+                                    / 0.5
+                                ),
+                                "несогласованный профиль интенсивностей",
+                            )
 
-            policy = _finalize_policy(details)
+            policy = _finalize_policy(details, confirmation_mode=confirmation_mode)
             confirmed_length = policy["confirmed_length"]
             ambiguous_length = policy["ambiguous_length"]
             series_confidence = policy["confidence"]
@@ -601,6 +656,7 @@ def find_series(
                     "profile_ok": profile_ok,
                     "max_jump": max_jump,
                     "int_corr": int_corr,
+                    "m0_ref": m0_ref,
                     "o_limit": int(o_limit),
                     "confirmed_length": int(confirmed_length),
                     "ambiguous_length": int(ambiguous_length),
@@ -628,6 +684,7 @@ def find_series(
             "profile_ok",
             "max_jump",
             "int_corr",
+            "m0_ref",
             "o_limit",
             "confirmed_length",
             "ambiguous_length",
@@ -637,6 +694,18 @@ def find_series(
             "step_details",
         ],
     )
+
+    # Статус каждой проверки: пропуск проверки не должен выглядеть как успех.
+    checks = {name: "не выполнена: нет файла RAW" for name in ("наложения", "профиль")}
+    checks["S/N"] = "не выполнена: нет серий"
+    if raw_path and result.empty:
+        checks.update({k: "не выполнена: нет серий" for k in ("наложения", "профиль")})
+
+    def to_raw(mz):
+        """m/z на шкале RAW: спектр мог быть откалиброван после усреднения."""
+        if raw_shift is None:
+            return float(mz)
+        return float(mz) * (1 + float(np.interp(mz, *raw_shift)) * 1e-6)
 
     # Profile-разрешение наложений source/derivative. Если в объединённом
     # окне видно >= 1 + n_src пиков, наложение разрешено: source-штраф
@@ -656,7 +725,7 @@ def find_series(
                     tol = abs(center) * float(ppm_tol) * 1e-6
                     lo = min([center] + [float(v) for v in src_mz]) - tol
                     hi = max([center] + [float(v) for v in src_mz]) + tol
-                    resolved = resolver.resolve(lo, hi)
+                    resolved = resolver.resolve(to_raw(lo), to_raw(hi))
                     expected = 1 + len(src_mz)
                     detail["profile_peaks"] = int(resolved["n_peaks"])
                     detail["profile_expected"] = int(expected)
@@ -677,8 +746,10 @@ def find_series(
                             ),
                             "плохое разрешение пиков",
                         )
+            checks["наложения"] = "выполнена"
         except Exception as exc:  # RAW может быть недоступен
-            logger.debug("profile resolution skipped: %s", exc)
+            checks["наложения"] = f"не выполнена: {exc or type(exc).__name__}"
+            logger.warning("Проверка наложений по RAW не выполнена: %s", exc)
 
     # Per-step RAW-профиль: считаем метрики один раз на все уникальные
     # m/z шагов, затем раздаём штрафы. Это не удаляет шаги.
@@ -697,14 +768,14 @@ def find_series(
             if unique_masses:
                 metrics = validate_masses(
                     raw_path,
-                    unique_masses,
+                    [to_raw(mz) for mz in unique_masses],
                     ppm=ppm_tol,
                     max_scans=profile_scans,
-                ).set_index("mass")
+                    min_snr=snr_min,
+                )
+                metrics.index = unique_masses
                 for idx in range(len(result)):
                     for detail in result.at[idx, "step_details"]:
-                        if detail.get("status") == "reliable":
-                            continue
                         mz = detail.get("mz")
                         if mz is None or float(mz) not in metrics.index:
                             continue
@@ -713,6 +784,9 @@ def find_series(
                         detail["persistence"] = persistence
                         detail["shape_ok"] = bool(met["shape_ok"])
                         detail["multi"] = bool(met.get("multi", False))
+                        detail["snr"] = float(met["snr"])
+                        if detail.get("status") == "reliable":
+                            continue
                         if persistence < profile_min_persistence:
                             _add_penalty(
                                 detail,
@@ -736,8 +810,78 @@ def find_series(
                                 weights.multi_resolution,
                                 "несколько пиков в окне",
                             )
+            checks["профиль"] = "выполнена"
         except Exception as exc:  # профиль не должен ломать поиск
-            logger.debug("profile penalties skipped: %s", exc)
+            checks["профиль"] = f"не выполнена: {exc or type(exc).__name__}"
+            logger.warning("Проверка профиля по RAW не выполнена: %s", exc)
+
+    # Локальный S/N по центроидному спектру дериватизата — та же
+    # величина, что в таблицах I(mu)/локальный шум. Основной критерий;
+    # RAW-профильный S/N остаётся fallback.
+    if not result.empty:
+        try:
+            from src.core.spectrum._local_noise import local_noise_mad_sorted
+
+            dtab = deriv.table
+            dm = np.asarray(dtab["mass"], dtype=float)
+            di = np.asarray(dtab["intensity"], dtype=float)
+            order = np.argsort(dm)
+            dm, di = dm[order], di[order]
+            instrument = None
+            if noise_source == "instrument" and "noise" in dtab.columns:
+                instrument = np.asarray(dtab["noise"], dtype=float)[order]
+            local_cache: dict[float, float] = {}
+
+            def local_snr(mz):
+                mz = float(mz)
+                if mz not in local_cache:
+                    peak = _nearest_index(dm, mz)
+                    noise = 0.0
+                    if instrument is not None and instrument[peak] > 0:
+                        noise = float(instrument[peak])
+                    if not noise > 0:
+                        noise = local_noise_mad_sorted(dm, di, mz)
+                    local_cache[mz] = (
+                        float(di[peak]) / noise if noise > 0 else float("nan")
+                    )
+                return local_cache[mz]
+
+            for details in result["step_details"]:
+                for detail in details:
+                    if detail.get("mz") is None:
+                        continue
+                    value = local_snr(detail["mz"])
+                    if np.isfinite(value):
+                        detail["snr_local"] = float(value)
+            shapes = [
+                _series_shape(row, dm, di, local_snr, ppm_tol)
+                for row in result.itertuples(index=False)
+            ]
+            result["shape"] = [v["status"] for v in shapes]
+            result["shape_z"] = [v["z"] for v in shapes]
+            if profile_check:
+                broken = result["shape"] == VIOLATED
+                result["profile_ok"] = result["profile_ok"] & ~broken
+            known = np.isfinite(list(local_cache.values()))
+            checks["S/N"] = (
+                "выполнена"
+                if known.all()
+                else f"выполнена частично: нет шума у {int((~known).sum())} пиков"
+            )
+        except Exception as exc:  # диагностика не должна ломать поиск
+            checks["S/N"] = f"не выполнена: {exc or type(exc).__name__}"
+            logger.warning("Локальный S/N не вычислен: %s", exc)
+
+    if "shape" not in result:
+        result["shape"], result["shape_z"] = NOT_TESTED, float("nan")
+
+    # Жёсткий критерий: шаг с S/N < snr_min считается отсутствующим.
+    if not result.empty:
+        result = _apply_hard_snr_filter(
+            result,
+            snr_min=snr_min,
+            confirmation_mode=confirmation_mode,
+        )
 
     # Штрафы за конфликты: наложение пиков разных серий. Дополнительный
     # штраф «без предыдущей ступени» — только когда пропуски разрешены.
@@ -776,7 +920,7 @@ def find_series(
                     )
         for ridx in range(len(result)):
             details = result.at[ridx, "step_details"]
-            policy = _finalize_policy(details)
+            policy = _finalize_policy(details, confirmation_mode=confirmation_mode)
             result.at[ridx, "confirmed_length"] = policy["confirmed_length"]
             result.at[ridx, "ambiguous_length"] = policy["ambiguous_length"]
             result.at[ridx, "confidence"] = policy["confidence"]
@@ -810,6 +954,7 @@ def find_series(
                         continue
                 result = attach_formula_check(result, group, counts_by_brutto)
 
+    result.attrs["checks"] = checks
     return result
 
 

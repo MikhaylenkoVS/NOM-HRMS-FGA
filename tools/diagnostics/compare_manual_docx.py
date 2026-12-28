@@ -15,10 +15,9 @@ from pathlib import Path
 
 import pandas as pd
 from docx import Document
+from _paths import user_file
 
-DOCX = Path(
-    "C:/Users/mvs/Work/Лаборатория/Аналитика/Тарабрин аналитика альфа-версия.docx"
-)
+DOCX = user_file("NOM_MANUAL_DOCX")
 DATASETS = {
     "Fulvagra F14": {"mass_table": 0, "count_table": 2, "prefix": "14"},
     "Fulvagra F16": {"mass_table": 1, "count_table": 3, "prefix": "16"},

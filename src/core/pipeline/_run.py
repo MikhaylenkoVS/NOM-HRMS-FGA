@@ -11,7 +11,14 @@ from typing import Optional
 from src.configs import PIPELINE
 from ._cache import _result_cache
 from ._calibration import calibrate_triple, offset_warning
-from ._helpers import _debug, _ion_mode_from_sign, _make_sub_progress
+from ._helpers import (
+    _debug,
+    _ion_mode_from_sign,
+    _make_sub_progress,
+    format_checks,
+    raw_for,
+    raw_shift,
+)
 from ._stats import PipelineStats, PipelineRunResult
 from ._test import _run_test_mode
 from ._stages import _load_triple, _denoise_triple, _find_series_stage
@@ -65,6 +72,11 @@ try:
         FormulaSearchConfig,
     )
     from src.core.spectrum._formula_source import open_formula_db
+    from src.core.spectrum._posterior import (
+        assign_posterior,
+        dianion_rows,
+        is_applicable,
+    )
 
     _IMPORT_ERROR: Optional[str] = None
 except Exception as _e:
@@ -114,6 +126,11 @@ def run_pipeline(
     calibrate_masses: bool = PIPELINE.run_pipeline_defaults.get(
         "calibrate_masses", False
     ),
+    # "posterior" — вероятность с учётом заряда и 13C, "rules" — прежние
+    # правила, "auto" — posterior, если в исходном спектре есть колонка noise
+    formula_selection: str = PIPELINE.run_pipeline_defaults.get(
+        "formula_selection", "auto"
+    ),
     # Устаревший синоним: allow_gaps=False эквивалентно max_gaps=0
     allow_gaps: bool | None = None,
     # Визуализация
@@ -162,7 +179,7 @@ def run_pipeline(
         "profile_max_jump", 10.0
     ),
     profile_max_corr: float | None = PIPELINE.run_pipeline_defaults.get(
-        "profile_max_corr", 0.5
+        "profile_max_corr"
     ),
     # Пользовательский фильтр X/C = (F+Cl+Br+I)/C. None — фильтр выключен
     # (по умолчанию); значение задаётся в GUI/CLI.
@@ -222,7 +239,12 @@ def run_pipeline(
     calibrate_masses : bool, keyword-only, optional
         Исправить массы трёх спектров по формулам CHO до шумоподавления и
         назначения формул; нужна колонка ``noise``. Проверка перекрытий по
-        RAW тогда не выполняется: там массы исходные. Default ``False``.
+        RAW тогда не выполняется: там массы исходные. Default ``True``;
+        без колонки ``noise`` спектры не меняются.
+    formula_selection : {"auto", "posterior", "rules"}, keyword-only, optional
+        Правило выбора формулы. ``"posterior"`` учитывает точность массы,
+        заряд 1 и 2 и пик 13C, но только C/H/O/N/S; ``"rules"`` — прежний
+        выбор по химическим правилам. Default ``"auto"``.
     allow_gaps : bool or None, keyword-only, optional
         Устаревший синоним: ``False`` эквивалентно ``max_gaps=0``. Default ``None``.
     visualize : bool, keyword-only, optional
@@ -262,6 +284,11 @@ def run_pipeline(
     if series_engine not in ("greedy", "ilp"):
         raise ValueError(
             f"series_engine: ожидается 'greedy' или 'ilp', получено {series_engine!r}"
+        )
+    if formula_selection not in ("auto", "posterior", "rules"):
+        raise ValueError(
+            "formula_selection: ожидается 'auto', 'posterior' или 'rules', "
+            f"получено {formula_selection!r}"
         )
 
     # -----------------------------------------------------------------------
@@ -403,6 +430,7 @@ def run_pipeline(
             series_engine,
             instrument_profile,
             bool(calibrate_masses),
+            formula_selection,
             _file_signature(instrument_profile) if instrument_profile else None,
         )
     )
@@ -441,11 +469,13 @@ def run_pipeline(
         )
 
     ion_mode = _ion_mode_from_sign(sign)
+    loaded_dmet, loaded_dacet = dmet, dacet
     if calibrate_masses:
         src, dmet, dacet, notes = calibrate_triple(src, dmet, dacet, ion_mode)
     else:
         warning = offset_warning(src, ion_mode, rel_error)
         notes = [warning] if warning else []
+    calibrated_dmet, calibrated_dacet = dmet, dacet
     for note in notes:
         print(f"  {note}")
     messages.extend(notes)
@@ -509,29 +539,63 @@ def run_pipeline(
     )
     _debug(f"brutto_dict={'default' if brutto_dict is None else brutto_dict}")
 
+    dianions = pd.DataFrame()
     try:
         if progress_callback:
             progress_callback("Генерация формул-кандидатов…", 22)
         _assign_cb = _make_sub_progress(progress_callback, 23, 28, "Формула {0}/{1}…")
-        # Источник формул: сжатая база (быстро, если файл доступен) или перебор
-        formula_db = open_formula_db() if use_formula_db else None
-        try:
-            src = assign_formulas(
-                src,
-                rel_error_ppm=rel_error,
-                mass_min=assign_mass_min,
-                mass_max=assign_mass_max,
-                search_config=search_config,
-                ion_mode=ion_mode,
-                isotope_filter=isotope_filter,
-                isotope_variants=isotope_variants,
-                original=src_original,
-                progress_callback=_assign_cb,
-                formula_db=formula_db,
-                db_halogen_atoms=halogen_max_atoms,
-                db_halogen_exhaustive=halogen_exhaustive,
-                db_halogen_max_combinations=halogen_max_combinations,
+        use_posterior = formula_selection != "rules" and is_applicable(
+            src.table, ion_mode
+        )
+        if formula_selection == "posterior" and not use_posterior:
+            raise ValueError(
+                "formula_selection='posterior' требует режима [M-H]-, колонки "
+                "noise и не менее 1000 пиков"
             )
+        # Источник формул: сжатая база (быстро, если файл доступен) или перебор
+        formula_db = open_formula_db() if use_formula_db and not use_posterior else None
+        try:
+            if use_posterior:
+                src, info = assign_posterior(
+                    src,
+                    search_config or FormulaSearchConfig(),
+                    assign_mass_min,
+                    assign_mass_max,
+                )
+                dianions = dianion_rows(src.table, src.table["brutto"].dropna())
+                note = (
+                    f"Формулы: пиков {info['peaks']}, спутников 13C "
+                    f"{info['satellites']}, назначено [M-H]- {info['singly']} и "
+                    f"[M-2H]2- {info['doubly']} (соединений только в виде "
+                    f"[M-2H]2-: {len(dianions)}), состав без выбора заряда "
+                    f"{info['charge_unknown']}; ожидаемая доля ошибок "
+                    f"{info['expected_wrong'] / max(1, info['singly'] + info['doubly']):.1%}"
+                )
+                print(f"  {note}")
+                messages.append(note)
+            else:
+                if formula_selection == "auto":
+                    messages.append(
+                        "Формулы выбраны прежними правилами: для выбора по "
+                        "вероятности нужны режим [M-H]-, колонка noise и не менее "
+                        "1000 пиков. Двухзарядные ионы не распознаются"
+                    )
+                src = assign_formulas(
+                    src,
+                    rel_error_ppm=rel_error,
+                    mass_min=assign_mass_min,
+                    mass_max=assign_mass_max,
+                    search_config=search_config,
+                    ion_mode=ion_mode,
+                    isotope_filter=isotope_filter,
+                    isotope_variants=isotope_variants,
+                    original=src_original,
+                    progress_callback=_assign_cb,
+                    formula_db=formula_db,
+                    db_halogen_atoms=halogen_max_atoms,
+                    db_halogen_exhaustive=halogen_exhaustive,
+                    db_halogen_max_combinations=halogen_max_combinations,
+                )
         finally:
             if formula_db is not None:
                 formula_db.close()
@@ -605,7 +669,11 @@ def run_pipeline(
         67,
         messages,
         progress_callback,
-        raw_path=dmet_path,
+        raw_path=raw_for(raw_dmet_path, dmet_path),
+        raw_shift=raw_shift(loaded_dmet, calibrated_dmet),
+        confirmation_mode=confirmation_mode,
+        snr_min=snr_min,
+        noise_source=noise_source,
     )
 
     # -----------------------------------------------------------------------
@@ -642,7 +710,11 @@ def run_pipeline(
         82,
         messages,
         progress_callback,
-        raw_path=dacet_path,
+        raw_path=raw_for(raw_dacet_path, dacet_path),
+        raw_shift=raw_shift(loaded_dacet, calibrated_dacet),
+        confirmation_mode=confirmation_mode,
+        snr_min=snr_min,
+        noise_source=noise_source,
     )
 
     # -----------------------------------------------------------------------
@@ -655,6 +727,8 @@ def run_pipeline(
     result = pd.DataFrame()
     try:
         result = build_result_table(src, df_dmet, df_dacet)
+        for name, frame in (("N_COOH", df_dmet), ("N_OH", df_dacet)):
+            result[f"{name}_checks"] = format_checks(frame.attrs.get("checks"))
         stats.result_rows = len(result)
         if not result.empty:
             if "N_COOH" in result.columns:
@@ -756,6 +830,7 @@ def run_pipeline(
                         "noise_source": noise_source,
                         "series_engine": series_engine,
                         "calibrate_masses": calibrate_masses,
+                        "formula_selection": formula_selection,
                         "isotope_filter": isotope_filter,
                         "isotope_variants": isotope_variants,
                         "assign_mass_min": assign_mass_min,
@@ -790,7 +865,11 @@ def run_pipeline(
             messages.append(msg)
 
     result_obj = PipelineRunResult(
-        table=result, stats=stats, messages=messages, errors=errors
+        table=result,
+        stats=stats,
+        messages=messages,
+        errors=errors,
+        dianions=dianions,
     )
     if use_cache and not errors:
         # Результат с ошибками этапов не кэшируем: иначе повторный запуск

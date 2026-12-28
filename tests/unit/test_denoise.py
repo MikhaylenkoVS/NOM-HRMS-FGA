@@ -113,10 +113,12 @@ def test_force_is_monotone_and_actually_filters():
                 max_removed_ratio=1.0,
             ).table
         )
-        for f in (1.0, 2.0, 4.0, 8.0, 16.0)
+        for f in (0.25, 0.5, 1.0, 2.0, 16.0)
     ]
 
     assert counts == sorted(counts, reverse=True), f"немонотонно по force: {counts}"
+    # Порог сразу стоит в провале между шумом (до 10) и сигналом (1000).
+    assert counts[2] == counts[-1] == 20
     assert counts[0] > counts[-1], f"force не влияет на результат: {counts}"
 
 

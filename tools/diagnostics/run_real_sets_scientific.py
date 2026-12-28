@@ -2,7 +2,7 @@
 
 Запуск:
     python tools/diagnostics/run_real_sets_scientific.py --datasets all \
-        --variant chorsphal --out D:/Temp/User/real_sets_2026-10-22
+        --variant chorsphal --out real_sets_2026-10-22
 
 Скрипт можно прерывать и запускать снова: готовые датасеты пропускаются,
 если нет --force.
@@ -19,6 +19,7 @@ import statistics
 import time
 from datetime import datetime
 from pathlib import Path
+from _paths import diag_path
 
 REAL_SETS: dict[str, tuple[str, str, str]] = {
     "Fulvagra F16": (
@@ -277,7 +278,7 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--datasets", default="all")
     ap.add_argument("--variant", default="chorsphal")
-    ap.add_argument("--out", default="D:/Temp/User/real_sets_2026-10-22")
+    ap.add_argument("--out", default=diag_path("real_sets_2026-10-22"))
     ap.add_argument("--force", action="store_true")
     args = ap.parse_args()
 

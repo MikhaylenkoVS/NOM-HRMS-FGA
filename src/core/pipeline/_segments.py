@@ -1,67 +1,30 @@
 """Segmented chromatogram pipeline.
 
-Averages each input file inside RT segments, denoises and assigns formulas
-per segment, and searches derivatized peaks across **all** segments (the
-derivatized retention time is not kept or matched).
+Averages each input file inside RT segments and runs the regular pipeline for
+every source segment. Derivatized segments are merged first: the derivatized
+retention time is not kept or matched. All settings go to ``run_pipeline``
+unchanged, so both modes always use the same algorithms.
 """
 
 from __future__ import annotations
 
+import logging
+import os
+import tempfile
+
 import numpy as np
 import pandas as pd
 
-from src.configs import CHEM, PIPELINE
 from src.core.domain.spectrum import Spectrum, peak_columns
-from src.core.spectrum import (
-    DELTA_CD3,
-    DELTA_CD3CO,
-    FormulaSearchConfig,
-    assign_formulas,
-    build_result_table,
-    denoise,
-    find_series,
-)
-from src.core.spectrum._formula_source import open_formula_db
 from src.core.io.segmented import average_segments, build_rt_segments
-from src.core.pipeline._helpers import _debug
+from src.core.pipeline._helpers import _debug, raw_for
+from src.core.pipeline._run import run_pipeline
 from src.core.pipeline._stats import PipelineRunResult, PipelineStats
-
-import logging
 
 logger = logging.getLogger(__name__)
 
-
-def _ion_mode_for_sign(sign: str | None) -> str:
-    """Map GUI/CLI ionization sign to an ion-mode string."""
-    if sign == "+":
-        return "[M+H]+"
-    if sign == "-":
-        return "[M-H]-"
-    return CHEM.default_ion_mode
-
-
-def _search_config_from_brutto(brutto_dict: dict | None) -> FormulaSearchConfig | None:
-    """Build a FormulaSearchConfig from per-element ranges, if supplied."""
-    if not brutto_dict:
-        return None
-    ranges = {el: (int(lo), int(hi)) for el, (lo, hi) in brutto_dict.items()}
-    for el, rng in FormulaSearchConfig().ranges.items():
-        ranges.setdefault(el, rng)
-    return FormulaSearchConfig(ranges=ranges)
-
-
-def _spectrum_from_df(
-    df: pd.DataFrame,
-    mass_min: float,
-    mass_max: float,
-    name: str,
-) -> Spectrum:
-    """Filter a segment table to the m/z window and wrap it in a Spectrum."""
-    table = df[peak_columns(df)].copy()
-    table = table[
-        (table["mass"] >= mass_min) & (table["mass"] <= mass_max)
-    ].reset_index(drop=True)
-    return Spectrum(table=table, metadata={"name": name})
+#: Счётчики, которые суммируются по отрезкам исходного спектра.
+_SUMMED = ("src_loaded", "src_denoised", "assigned_count")
 
 
 def _merge_spectra(specs: list[Spectrum]) -> Spectrum:
@@ -89,6 +52,39 @@ def _merge_spectra(specs: list[Spectrum]) -> Spectrum:
     return Spectrum(table=agg, metadata={"name": "deriv_all"})
 
 
+def _write(table: pd.DataFrame, folder: str, name: str) -> str:
+    path = os.path.join(folder, f"{name}.csv")
+    table[peak_columns(table)].to_csv(path, index=False)
+    return path
+
+
+def _merged_file(path, segments, sep, folder, name):
+    """Все отрезки производного спектра одним файлом."""
+    specs = [
+        Spectrum(table=seg["df"][peak_columns(seg["df"])].copy(), metadata={})
+        for seg in average_segments(path, segments, sep=sep)
+        if len(seg["df"])
+    ]
+    table = specs[0].table if len(specs) == 1 else _merge_spectra(specs).table
+    return _write(table, folder, name)
+
+
+def _combined_stats(parts: list[PipelineStats]) -> PipelineStats:
+    out = parts[0]
+    for part in parts[1:]:
+        for name in _SUMMED:
+            setattr(out, name, getattr(out, name) + getattr(part, name))
+        for name in ("dmet", "dacet"):
+            mine, other = getattr(out, name), getattr(part, name)
+            mine.rows += other.rows
+            mine.max_groups = max(mine.max_groups, other.max_groups)
+            mine.missing_total += other.missing_total
+    out.assigned_ratio = (
+        out.assigned_count / out.src_denoised if out.src_denoised else 0
+    )
+    return out
+
+
 def run_pipeline_segmented(
     src_path=None,
     dmet_path=None,
@@ -97,254 +93,114 @@ def run_pipeline_segmented(
     segment_width: float = 2.0,
     rt_min: float = 0.0,
     rt_max: float = 20.0,
-    # Загрузка
-    sep: str = PIPELINE.run_pipeline_defaults["sep"],
-    load_mass_min: float = PIPELINE.run_pipeline_defaults["load_mass_min"],
-    load_mass_max: float = PIPELINE.run_pipeline_defaults["load_mass_max"],
-    # Шумоподавление (применяется внутри каждого отрезка)
-    noise_force=PIPELINE.run_pipeline_defaults["noise_force"],
-    noise_intensity=PIPELINE.run_pipeline_defaults["noise_intensity"],
-    noise_quantile=None,
-    # Назначение формул
-    brutto_dict=None,
-    rel_error: float = PIPELINE.run_pipeline_defaults["rel_error"],
-    sign: str = PIPELINE.run_pipeline_defaults["sign"],
-    assign_mass_min: float = PIPELINE.run_pipeline_defaults["assign_mass_min"],
-    assign_mass_max: float = PIPELINE.run_pipeline_defaults["assign_mass_max"],
-    # Поиск серий
-    ppm_tol: float = PIPELINE.run_pipeline_defaults["ppm_tol"],
-    max_groups: int = PIPELINE.run_pipeline_defaults["max_groups"],
-    allow_gaps: bool = PIPELINE.run_pipeline_defaults["allow_gaps"],
-    # Прочее
-    isotope_filter: bool = True,
-    isotope_variants: bool = True,
-    use_formula_db: bool = True,
-    denoise_derivatives: bool = False,
+    sep: str = ",",
+    output_csv=None,
     progress_callback=None,
+    **options,
 ):
     """Run the -COOH/-OH pipeline over RT-segmented chromatograms.
 
     Source peaks keep the RT of their segment (``rt_start`` / ``rt_end``).
-    Derivatized spectra are averaged over the same segments, but series
-    search uses all segments combined (derivatized RT is not kept or
-    matched).  CSV / XLSX / JSON inputs are treated as one segment with
-    ``rt_start=None`` / ``rt_end=None``.
+    Series search uses all derivatized segments combined. CSV / XLSX / JSON
+    inputs are treated as one segment with ``rt_start=None`` / ``rt_end=None``.
+
+    Parameters
+    ----------
+    segment_width, rt_min, rt_max : float
+        Ширина отрезков и границы времени удерживания, мин.
+    **options
+        Любые параметры :func:`run_pipeline`; значения по умолчанию общие.
 
     Returns
     -------
     PipelineRunResult
-        ``table`` contains ``mass, rt_start, rt_end, intensity, brutto,
-        all_candidates, N_COOH, N_OH, missing_dmet, missing_dacet``.
+        Таблица обычного расчёта с колонками ``rt_start`` и ``rt_end``.
     """
-    messages: list[str] = []
-    errors: list[str] = []
-
-    def _fail(msg: str) -> None:
-        messages.append(msg)
-        errors.append(msg)
-
-    for label, path in [("src", src_path), ("dmet", dmet_path), ("dacet", dacet_path)]:
-        if path is None:
-            _fail(f"[PIPELINE] ОШИБКА: путь '{label}' не задан")
-        else:
-            import os
-
-            if not os.path.exists(path):
-                _fail(f"[PIPELINE] ОШИБКА: файл не найден: {path}")
+    paths = {"src": src_path, "dmet": dmet_path, "dacet": dacet_path}
+    errors = [
+        (
+            f"[PIPELINE] ОШИБКА: путь '{label}' не задан"
+            if path is None
+            else f"[PIPELINE] ОШИБКА: файл не найден: {path}"
+        )
+        for label, path in paths.items()
+        if path is None or not os.path.exists(path)
+    ]
     if errors:
         return PipelineRunResult(
             table=pd.DataFrame(),
             stats=PipelineStats(),
-            messages=messages,
+            messages=list(errors),
             errors=errors,
         )
 
     segments = build_rt_segments(rt_min, rt_max, segment_width)
     _debug(f"segments: {segments}")
-
     if progress_callback:
         progress_callback("Усреднение сегментов…", 5)
+    # Проверки по RAW выполняются по исходным файлам, а не по усреднённым.
+    for name, path in (("raw_dmet_path", dmet_path), ("raw_dacet_path", dacet_path)):
+        options[name] = raw_for(options.get(name), path)
+    options.update(visualize=False, use_cache=False)
 
-    src_segments = average_segments(src_path, segments, sep=sep)
-    dmet_segments = average_segments(dmet_path, segments, sep=sep)
-    dacet_segments = average_segments(dacet_path, segments, sep=sep)
-
-    stats = PipelineStats()
-
-    ion_mode = _ion_mode_for_sign(sign)
-    search_config = _search_config_from_brutto(brutto_dict)
-
-    # Источник формул: сжатая база формул (общая для всех отрезков)
-    formula_db = open_formula_db() if use_formula_db else None
-
-    src_specs: list[Spectrum] = []
-    dmet_specs: list[Spectrum] = []
-    dacet_specs: list[Spectrum] = []
-
-    n_segments = len(src_segments)
-    for idx, seg in enumerate(src_segments, 1):
-        rt_start = seg["rt_start"]
-        rt_end = seg["rt_end"]
-
-        if progress_callback:
-            progress_callback(
-                f"Обработка отрезка {idx}/{n_segments}…",
-                10 + int(50 * idx / max(n_segments, 1)),
-            )
-
-        src_spec = _spectrum_from_df(
-            seg["df"], load_mass_min, load_mass_max, f"src_seg{idx}"
-        )
-        stats.src_loaded += len(src_spec.table)
-
-        # Копия до денойза нужна для изотопного фильтра и поиска вариантов
-        # (как в обычном пайплайне).
-        src_original = src_spec.copy() if (isotope_filter or isotope_variants) else None
-
+    messages, frames, stats, dianions = [], [], [], []
+    with tempfile.TemporaryDirectory(prefix="nom_segments_") as folder:
+        parts = [
+            seg
+            for seg in average_segments(src_path, segments, sep=sep)
+            if len(seg["df"])
+        ]
         try:
-            src_spec = denoise(
-                src_spec,
-                force=noise_force,
-                intensity=noise_intensity,
-                quantile=noise_quantile,
+            derived = [
+                _merged_file(path, segments, sep, folder, name)
+                for name, path in (("dmet", dmet_path), ("dacet", dacet_path))
+            ]
+        except (IndexError, ValueError) as exc:
+            errors.append(f"[PIPELINE] ОШИБКА: производный спектр пуст: {exc}")
+            parts = []
+        for number, seg in enumerate(parts, 1):
+            label = f"отрезок {number}/{len(parts)}"
+
+            def progress(text, percent, start=number - 1):
+                share = (start + percent / 100) / len(parts)
+                progress_callback(f"{label}: {text}", 10 + int(88 * share))
+
+            res = run_pipeline(
+                src_path=_write(seg["df"], folder, f"src_{number}"),
+                dmet_path=derived[0],
+                dacet_path=derived[1],
+                progress_callback=progress if progress_callback else None,
+                **options,
             )
-            stats.src_denoised += len(src_spec.table)
-        except Exception as e:  # noqa: BLE001
-            _fail(f"[PIPELINE] ОШИБКА денойса src сегмента {idx}: {e}")
-            continue
+            prefix = f"{label}: " if len(parts) > 1 else ""
+            messages += [prefix + text for text in res.messages]
+            errors += [prefix + text for text in res.errors]
+            stats.append(res.stats)
+            for table, store in ((res.table, frames), (res.dianions, dianions)):
+                if table is not None and not table.empty:
+                    store.append(
+                        table.assign(rt_start=seg["rt_start"], rt_end=seg["rt_end"])
+                    )
 
-        try:
-            src_spec = assign_formulas(
-                src_spec,
-                rel_error_ppm=rel_error,
-                mass_min=assign_mass_min,
-                mass_max=assign_mass_max,
-                search_config=search_config,
-                ion_mode=ion_mode,
-                isotope_filter=isotope_filter,
-                isotope_variants=isotope_variants,
-                original=src_original,
-                formula_db=formula_db,
-            )
-            stats.assigned_count += int(
-                src_spec.table.get("assign", pd.Series(dtype=bool)).sum()
-            )
-        except Exception as e:  # noqa: BLE001
-            _fail(f"[PIPELINE] ОШИБКА assign сегмента {idx}: {e}")
-            continue
+    if not parts and not errors:
+        errors.append("[PIPELINE] ОШИБКА: в отрезках нет исходных пиков")
+    messages += [text for text in errors if text not in messages]
+    total = _combined_stats(stats) if stats else PipelineStats()
+    result = pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
+    total.result_rows = len(result)
+    for column, name in (("N_COOH", "result_n_cooh_gt0"), ("N_OH", "result_n_oh_gt0")):
+        if column in result:
+            setattr(total, name, int((result[column] > 0).sum()))
+    if output_csv and not result.empty:
+        from src.core.pipeline._export import export_result_table
 
-        src_spec.table["rt_start"] = rt_start
-        src_spec.table["rt_end"] = rt_end
-        src_specs.append(src_spec)
-
-    if not src_specs:
-        if not errors:
-            _fail(
-                "[PIPELINE] ОШИБКА: после обработки сегментов не осталось исходных пиков"
-            )
-        return PipelineRunResult(
-            table=pd.DataFrame(), stats=stats, messages=messages, errors=errors
-        )
-
-    # Дериватизованные сегменты: шумоподавление только по явному запросу
-    # (пики продуктов низкоинтенсивные), затем объединение отрезков.
-    for idx, seg in enumerate(dmet_segments, 1):
-        spec = _spectrum_from_df(
-            seg["df"], load_mass_min, load_mass_max, f"dmet_seg{idx}"
-        )
-        if denoise_derivatives:
-            try:
-                spec = denoise(
-                    spec,
-                    force=noise_force,
-                    intensity=noise_intensity,
-                    quantile=noise_quantile,
-                )
-            except Exception as e:  # noqa: BLE001
-                _fail(f"[PIPELINE] ОШИБКА денойса dmet сегмента {idx}: {e}")
-                continue
-        dmet_specs.append(spec)
-
-    for idx, seg in enumerate(dacet_segments, 1):
-        spec = _spectrum_from_df(
-            seg["df"], load_mass_min, load_mass_max, f"dacet_seg{idx}"
-        )
-        if denoise_derivatives:
-            try:
-                spec = denoise(
-                    spec,
-                    force=noise_force,
-                    intensity=noise_intensity,
-                    quantile=noise_quantile,
-                )
-            except Exception as e:  # noqa: BLE001
-                _fail(f"[PIPELINE] ОШИБКА денойса dacet сегмента {idx}: {e}")
-                continue
-        dacet_specs.append(spec)
-
-    dmet_all = _merge_spectra(dmet_specs)
-    dacet_all = _merge_spectra(dacet_specs)
-
-    if progress_callback:
-        progress_callback("Поиск серий по всем отрезкам…", 70)
-
-    result_frames: list[pd.DataFrame] = []
-    for idx, src_spec in enumerate(src_specs, 1):
-        rt_start = src_spec.table["rt_start"].iloc[0]
-        rt_end = src_spec.table["rt_end"].iloc[0]
-
-        df_dmet = pd.DataFrame()
-        df_dacet = pd.DataFrame()
-        try:
-            df_dmet = find_series(
-                src_spec,
-                dmet_all,
-                delta=DELTA_CD3,
-                ppm_tol=ppm_tol,
-                max_groups=max_groups,
-                allow_gaps=allow_gaps,
-            )
-        except Exception as e:  # noqa: BLE001
-            _fail(f"[PIPELINE] ОШИБКА find_series dmet сегмента {idx}: {e}")
-        try:
-            df_dacet = find_series(
-                src_spec,
-                dacet_all,
-                delta=DELTA_CD3CO,
-                ppm_tol=ppm_tol,
-                max_groups=max_groups,
-                allow_gaps=allow_gaps,
-            )
-        except Exception as e:  # noqa: BLE001
-            _fail(f"[PIPELINE] ОШИБКА find_series dacet сегмента {idx}: {e}")
-
-        tbl = build_result_table(src_spec, df_dmet, df_dacet)
-        if not tbl.empty:
-            tbl["rt_start"] = rt_start
-            tbl["rt_end"] = rt_end
-            result_frames.append(tbl)
-
-    if result_frames:
-        result = pd.concat(result_frames, ignore_index=True)
-    else:
-        result = pd.DataFrame()
-
-    stats.result_rows = len(result)
-    if not result.empty:
-        if "N_COOH" in result.columns:
-            stats.result_n_cooh_gt0 = int((result["N_COOH"] > 0).sum())
-        if "N_OH" in result.columns:
-            stats.result_n_oh_gt0 = int((result["N_OH"] > 0).sum())
-    stats.assigned_ratio = (
-        stats.assigned_count / stats.src_denoised if stats.src_denoised else 0.0
-    )
-
+        export_result_table(result, output_csv, metadata={"params": dict(options)})
     if progress_callback:
         progress_callback("Готово", 100)
-
-    if formula_db is not None:
-        formula_db.close()
-
     return PipelineRunResult(
-        table=result, stats=stats, messages=messages, errors=errors
+        table=result,
+        stats=total,
+        messages=messages,
+        errors=errors,
+        **({"dianions": pd.concat(dianions, ignore_index=True)} if dianions else {}),
     )

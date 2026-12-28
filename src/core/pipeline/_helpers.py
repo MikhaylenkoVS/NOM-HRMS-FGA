@@ -1,6 +1,9 @@
 """Pipeline helpers."""
 
 import logging
+from pathlib import Path
+
+import numpy as np
 import pandas as pd
 from typing import Optional
 
@@ -11,6 +14,32 @@ logger = logging.getLogger(__name__)
 
 def _debug(msg: str) -> None:
     logger.debug(msg)
+
+
+def raw_for(raw_path, spectrum_path) -> str | None:
+    """Файл RAW для проверок серий или ``None``.
+
+    Усреднённый CSV вместо RAW не подставляется: проверки по нему невозможны.
+    """
+    if raw_path:
+        return str(raw_path)
+    if spectrum_path and Path(spectrum_path).suffix.lower() == ".raw":
+        return str(spectrum_path)
+    return None
+
+
+def raw_shift(loaded, calibrated):
+    """``(m/z, ppm)`` для возврата с откалиброванной шкалы на шкалу RAW."""
+    if calibrated is loaded:
+        return None
+    raw = loaded.table["mass"].to_numpy(dtype=float)
+    mz = calibrated.table["mass"].to_numpy(dtype=float)
+    order = np.argsort(mz)
+    return mz[order], ((raw - mz) / mz * 1e6)[order]
+
+
+def format_checks(checks) -> str:
+    return "; ".join(f"{k} — {v}" for k, v in (checks or {}).items())
 
 
 def _ion_mode_from_sign(sign: Optional[str]) -> str:

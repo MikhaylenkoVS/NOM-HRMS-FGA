@@ -5,7 +5,7 @@ import traceback
 import pandas as pd
 
 from src.core.spectrum import load_spectrum, denoise, find_series
-from ._helpers import _debug, _make_sub_progress
+from ._helpers import _debug, _make_sub_progress, format_checks
 
 import logging
 
@@ -227,6 +227,10 @@ def _find_series_stage(
     messages,
     progress_callback,
     raw_path: str | None = None,
+    confirmation_mode: str = "overlap_only",
+    snr_min: float = 3.0,
+    noise_source: str = "mad",
+    raw_shift=None,
 ):
     """Run ``find_series`` for one derivatization and update ``series_stats``."""
     df = pd.DataFrame()
@@ -249,8 +253,21 @@ def _find_series_stage(
             profile_max_corr=profile_max_corr,
             ion_mode=ion_mode,
             raw_path=raw_path,
+            confirmation_mode=confirmation_mode,
+            snr_min=snr_min,
+            noise_source=noise_source,
+            raw_shift=raw_shift,
             progress_callback=cb,
         )
+        skipped = {
+            k: v
+            for k, v in df.attrs.get("checks", {}).items()
+            if v.startswith("не") or "частично" in v
+        }
+        if skipped:
+            msg = f"ВНИМАНИЕ: проверки серий {series_label}: {format_checks(skipped)}"
+            print(f"  {msg}")
+            messages.append(msg)
         series_stats.rows = len(df)
         if not df.empty:
             series_stats.max_groups = (

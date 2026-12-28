@@ -70,7 +70,7 @@ def brutto_within_dict(formula: str, brutto_dict: dict[str, tuple[int, int]]) ->
 
 
 @pytest.mark.parametrize("set_dir", TEST_SETS)
-def test_assign_formulas_original_in_all_sets(set_dir: Path):
+def test_assign_formulas_original_in_all_sets(set_dir: Path, formula_db):
     """
     Проверка assign (mode='simple') для spectrum_type='original' во всех наборах set_0N.
 
@@ -109,6 +109,7 @@ def test_assign_formulas_original_in_all_sets(set_dir: Path):
         mass_min=None,
         mass_max=None,
         nom_weight=20.0,
+        formula_db=formula_db,
     )
 
     src_df = src.table.copy()

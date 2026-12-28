@@ -4,6 +4,8 @@ import logging
 
 import pandas as pd
 
+from ._shape import NOT_TESTED
+
 logger = logging.getLogger(__name__)
 
 
@@ -46,6 +48,8 @@ def build_result_table(src, df_dmet, df_dacet, drop_isotope_satellites: bool = T
         "iso_status",
         "iso_dev",
         "iso_halogen_unconfirmed",
+        "formula_P",
+        "formula_ppm",
     ):
         if extra in src.table.columns:
             base_cols.append(extra)
@@ -87,6 +91,10 @@ def build_result_table(src, df_dmet, df_dacet, drop_isotope_satellites: bool = T
     if drop_isotope_satellites:
         base = base[base["iso_satellite_of"].isna()].copy()
 
+    if "dianion_brutto" in src.table.columns:
+        doubly = set(src.table["dianion_brutto"].dropna())
+        base["also_dianion"] = base["brutto"].isin(doubly)
+
     base["mass_key"] = base["mass"].round(4)
 
     def _enrich(df, prefix):
@@ -111,6 +119,7 @@ def build_result_table(src, df_dmet, df_dacet, drop_isotope_satellites: bool = T
             "display_length",
             "confidence",
             "step_details",
+            "shape",
         ):
             if extra in df.columns:
                 cols.append(extra)
@@ -126,6 +135,7 @@ def build_result_table(src, df_dmet, df_dacet, drop_isotope_satellites: bool = T
             "display_length": f"display_{prefix}",
             "confidence": f"conf_{prefix}",
             "step_details": f"details_{prefix}",
+            "shape": f"shape_{prefix}",
         }
         out_cols = [
             "mass_key",
@@ -139,6 +149,8 @@ def build_result_table(src, df_dmet, df_dacet, drop_isotope_satellites: bool = T
         ]
         if "p_value" in tmp.columns:
             out_cols.append(f"p_{prefix}")
+        if "shape" in tmp.columns:
+            out_cols.append(f"shape_{prefix}")
         if "significant" in tmp.columns:
             out_cols.append(f"sig_{prefix}")
         return tmp.rename(columns=rename)[out_cols]
@@ -170,11 +182,16 @@ def build_result_table(src, df_dmet, df_dacet, drop_isotope_satellites: bool = T
         result[f"{col}_confidence"] = result[f"conf_{prefix}"]
         result[f"{col}_details"] = result[f"details_{prefix}"]
         result[f"{col}_confirmed"] = result[col]
+        if f"shape_{prefix}" in result.columns:
+            result[f"{col}_shape"] = result[f"shape_{prefix}"].fillna(NOT_TESTED)
 
     out_cols = [
         "mass",
         "intensity",
         "brutto",
+        "formula_P",
+        "formula_ppm",
+        "also_dianion",
         "iso_status",
         "iso_dev",
         "iso_halogen_unconfirmed",
@@ -196,6 +213,8 @@ def build_result_table(src, df_dmet, df_dacet, drop_isotope_satellites: bool = T
         "N_OH_raw",
         "N_COOH_confirmed",
         "N_OH_confirmed",
+        "N_COOH_shape",
+        "N_OH_shape",
         "missing_dmet",
         "missing_dacet",
     ]

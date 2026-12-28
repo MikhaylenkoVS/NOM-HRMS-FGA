@@ -35,7 +35,7 @@ src/configs/ — централизованная конфигурация пр�
 
   constants/
     noise.json        Параметры GMM-шумоподавления (eps, max_components,
-                      max_iter, tol, subsample_max_points).
+                      max_iter, tol).
     isotope.json      Изотопный фильтр Бейнона (delta_m1, коэффициенты
                       C/H/N/O, tolerance, penalty).
     spectrum_load.json  Маппинг колонок CSV при загрузке спектров:

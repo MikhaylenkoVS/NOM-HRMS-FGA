@@ -21,6 +21,7 @@ from src.core.domain.molecule import parse_formula
 from src.core.pipeline._helpers import _ion_mode_from_sign
 from src.core.spectrum._series import _theor_ion_mass_cached
 from src.configs import PIPELINE
+from _paths import diag_path
 
 WINDOWS = (
     0.00010,
@@ -66,7 +67,7 @@ def counts_in_window(sorted_mz, mu, h):
 
 
 def main() -> None:
-    cache = pd.read_pickle("D:/Temp/User/nom_restrict_cache/restricted.pkl")
+    cache = pd.read_pickle(diag_path("nom_restrict_cache/restricted.pkl"))
     src, dmet, dacet = cache["src"], cache["dmet"], cache["dacet"]
     anchors = build_anchors(src)
     src_all = np.sort(src.table["mass"].to_numpy(float))
@@ -163,7 +164,7 @@ def main() -> None:
                     str(k): int((np.asarray(conf) == k).sum()) for k in range(1, 11)
                 },
             }
-    Path("D:/Temp/User/ppd_policy_f16.json").write_text(
+    Path(diag_path("ppd_policy_f16.json")).write_text(
         json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8"
     )
     print(json.dumps(report["by_window"][:6], ensure_ascii=False, indent=1))

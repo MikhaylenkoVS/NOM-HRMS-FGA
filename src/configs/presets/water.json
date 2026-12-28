@@ -4,7 +4,7 @@
   "params": {
     "load_mass_min": 100.0,
     "load_mass_max": 1000.0,
-    "noise_force": 2.0,
+    "noise_force": 1.0,
     "noise_intensity": 1000,
     "rel_error": 0.5,
     "ppm_tol": 3.0,

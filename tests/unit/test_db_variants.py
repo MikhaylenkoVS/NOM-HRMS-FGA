@@ -19,6 +19,12 @@ from src.core.formula_db._variants import (
 )
 
 
+def _install(manifest: Path) -> None:
+    """Установленная база — это манифест вместе с файлом данных."""
+    manifest.write_text("{}")
+    manifest.with_name(manifest.name.replace(".manifest.json", ".fdb")).touch()
+
+
 class TestRegistry:
     def test_variants_described(self):
         ids = {v.id for v in DB_VARIANTS}
@@ -48,26 +54,30 @@ class TestSelection:
         assert active_variant([tmp_path]) is None
         assert "перебор" in describe_choice([tmp_path])
 
-    def test_chnosp_installed(self, tmp_path):
+    def test_manifest_without_data_is_not_installed(self, tmp_path):
         (tmp_path / "chposp_1000_zstd9_v2.manifest.json").write_text("{}")
+        assert active_variant([tmp_path]) is None
+
+    def test_chnosp_installed(self, tmp_path):
+        _install(tmp_path / "chposp_1000_zstd9_v2.manifest.json")
         v = active_variant([tmp_path])
         assert v is not None and v.id == "chnosp"
         assert "CHNOSP" in describe_choice([tmp_path])
 
     def test_chorsphal_wins_when_both(self, tmp_path):
         """Если стоят обе базы, берётся более быстрая (с галогенами)."""
-        (tmp_path / "chposp_1000_zstd9_v2.manifest.json").write_text("{}")
-        (tmp_path / "chorsphal_1000_v3.manifest.json").write_text("{}")
+        _install(tmp_path / "chposp_1000_zstd9_v2.manifest.json")
+        _install(tmp_path / "chorsphal_1000_v3.manifest.json")
         assert active_variant([tmp_path]).id == "chorsphal"
         assert len(installed_variants([tmp_path])) == 2
 
     def test_env_none_disables_db(self, tmp_path, monkeypatch):
-        (tmp_path / "chposp_1000_zstd9_v2.manifest.json").write_text("{}")
+        _install(tmp_path / "chposp_1000_zstd9_v2.manifest.json")
         monkeypatch.setenv("NOM_FORMULA_DB", "none")
         assert active_variant([tmp_path]) is None
 
     def test_env_choice_forced(self, tmp_path, monkeypatch):
-        (tmp_path / "chposp_1000_zstd9_v2.manifest.json").write_text("{}")
+        _install(tmp_path / "chposp_1000_zstd9_v2.manifest.json")
         monkeypatch.setenv("NOM_FORMULA_DB", "chnosp")
         assert active_variant([tmp_path]).id == "chnosp"
         monkeypatch.setenv("NOM_FORMULA_DB", "chorsphal")  # не установлена
@@ -75,7 +85,7 @@ class TestSelection:
 
     def test_find_variant_path(self, tmp_path):
         p = tmp_path / "chorsphal_1000_v3.manifest.json"
-        p.write_text("{}")
+        _install(p)
         assert find_variant_path(DB_VARIANTS[0], [tmp_path]) == p
         assert find_variant_path(DB_VARIANTS[1], [tmp_path]) is None  # не установлена
 

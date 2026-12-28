@@ -9,7 +9,7 @@
   * ``denoise+subtract@1.5``     — оба, окно 1.5 ppm.
 
 Запуск:
-  python tools/diagnostics/subtract_modes_f16.py --json D:/Temp/User/subtract_modes.json
+  python tools/diagnostics/subtract_modes_f16.py --json subtract_modes.json
 """
 
 from __future__ import annotations
@@ -21,6 +21,7 @@ import time
 from pathlib import Path
 
 from subtract_source_effect import REAL_SETS, _hist, _resolve  # type: ignore
+from _paths import diag_path
 
 
 def metrics(res, *, mode: str, seconds: float, settings: dict) -> dict:
@@ -109,8 +110,8 @@ def main() -> None:
     ap.add_argument("--dataset", default="Fulvagra F16")
     ap.add_argument("--variant", default="chorsphal")
     ap.add_argument("--modes", nargs="*", default=list(MODES))
-    ap.add_argument("--reuse-base", default="D:/Temp/User/subtract_f16.json")
-    ap.add_argument("--json", default="D:/Temp/User/subtract_modes_f16.json")
+    ap.add_argument("--reuse-base", default=diag_path("subtract_f16.json"))
+    ap.add_argument("--json", default=diag_path("subtract_modes_f16.json"))
     a = ap.parse_args()
 
     s, m, d = REAL_SETS[a.dataset]

@@ -15,7 +15,7 @@
 
 Запуск:
   python tools/diagnostics/compact_formula_db.py \
-      --prefix D:/Temp/User/formula_db_v3/chorsphal_1000_v3
+      --prefix formula_db_v3/chorsphal_1000_v3
 """
 
 from __future__ import annotations
